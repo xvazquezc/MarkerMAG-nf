@@ -1,9 +1,11 @@
 import os
+import sys
 import glob
 import shutil
 import argparse
 from Bio import SeqIO
 import multiprocessing as mp
+from MarkerMAG.barrnap_utils import barrnap_worker
 
 barrnap_16s_usage = '''
 ========= barrnap_16s example commands =========
@@ -99,18 +101,20 @@ def barrnap_16s(args):
         pwd_op_ffn = '%s/%s.ffn' % (barrnap_op_foler, gnm_id)
         pwd_op_gff = '%s/%s.gff' % (barrnap_op_foler, gnm_id)
         pwd_op_log = '%s/%s.log' % (barrnap_op_foler, gnm_id)
-        barrnap_cmd = 'barrnap --quiet --outseq %s %s > %s 2> %s' % (pwd_op_ffn, pwd_genome, pwd_op_gff, pwd_op_log)
-        argument_list_for_barrnap.append(barrnap_cmd)
+        argument_list_for_barrnap.append((pwd_genome, pwd_op_gff, pwd_op_log, pwd_op_ffn))
 
     # write out barrnap commands
     with open(barrnap_cmd_txt, 'w') as barrnap_cmd_txt_handle:
-        barrnap_cmd_txt_handle.write('\n'.join(argument_list_for_barrnap))
+        barrnap_cmd_txt_handle.write('\n'.join('barrnap --quiet -o %s %s > %s 2> %s' % (ffn, gnm, gff, log)
+                                               for gnm, gff, log, ffn in argument_list_for_barrnap))
 
-    # run barrnap with multiprocessing
+    # run barrnap with multiprocessing; a failed barrnap stops the run
     pool = mp.Pool(processes=num_threads)
-    pool.map(os.system, argument_list_for_barrnap)
+    barrnap_errors = [e for e in pool.map(barrnap_worker, argument_list_for_barrnap) if e]
     pool.close()
     pool.join()
+    if barrnap_errors:
+        sys.exit('\n'.join(barrnap_errors))
 
     # create folder
     os.mkdir(output_seq_16s_folder)

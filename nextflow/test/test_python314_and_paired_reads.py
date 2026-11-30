@@ -717,5 +717,124 @@ class MateNamingTests(unittest.TestCase):
                     self.assertEqual(merged, whole)
 
 
+FAKE_BARRNAP = """#!/usr/bin/env python3
+# Like barrnap/nhmmer: the alphabet is guessed from the first sequence, and a
+# sequence without all four bases can't be told from protein. Every other
+# sequence is reported as a full-length 16S. Each call is logged.
+import os, sys
+args = sys.argv[1:]
+ffn = None
+if "-o" in args:
+    ffn = args[args.index("-o") + 1]
+fasta = args[-1]
+with open(os.environ["FAKE_BARRNAP_CALLS"], "a") as calls:
+    calls.write(fasta + "\\n")
+if os.environ.get("FAKE_BARRNAP_FAIL"):
+    sys.stderr.write("[barrnap] ERROR: " + os.environ["FAKE_BARRNAP_FAIL"] + "\\n")
+    sys.exit(2)
+records, name = [], None
+for line in open(fasta):
+    line = line.strip()
+    if line.startswith(">"):
+        name = line[1:].split()[0]
+        records.append([name, ""])
+    elif line:
+        records[-1][1] += line
+if not set("ACGT") <= set(records[0][1].upper()):
+    sys.stderr.write("[barrnap] ERROR: nhmmer failed to run - Error: Unable to guess alphabet "
+                     "for target sequence database file " + fasta + "\\n")
+    sys.exit(1)
+print("##gff-version 3")
+out = open(ffn, "w") if ffn else None
+for name, seq in records:
+    if set("ACGT") <= set(seq.upper()):
+        print("\\t".join([name, "barrnap:0.9", "rRNA", "1", str(len(seq)), "0", "+", ".",
+                          "Name=16S_rRNA;product=16S ribosomal RNA"]))
+        if out:
+            out.write(">16S_rRNA::%s:0-%d(+)\\n%s\\n" % (name, len(seq), seq))
+"""
+
+TELOMERE = "CCCTAA" * 50
+
+
+class BarrnapTests(unittest.TestCase):
+    """A barrnap failure must stop the run, not leave an empty "no 16S" file;
+    nhmmer's alphabet guess on a first sequence like (CCCTAA)n is worked around."""
+
+    def setUp(self):
+        self.directory = Path(tempfile.mkdtemp())
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir()
+        barrnap = bin_dir / "barrnap"
+        barrnap.write_text(FAKE_BARRNAP)
+        barrnap.chmod(0o755)
+        self.calls = self.directory / "calls.txt"
+        self.env = mock.patch.dict(os.environ, {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_BARRNAP_CALLS": str(self.calls)})
+        self.env.start()
+        self.utils = importlib.import_module("MarkerMAG.barrnap_utils")
+        self.polish = importlib.import_module("MarkerMAG.polish_16s")
+
+    def tearDown(self):
+        self.env.stop()
+        import shutil
+        shutil.rmtree(self.directory)
+
+    def write(self, name, records):
+        path = self.directory / name
+        path.write_text("".join(f">{n}\n{s}\n" for n, s in records))
+        return path
+
+    def calls_made(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_alphabet_error_is_worked_around_with_ids_unchanged(self):
+        fasta = self.write("in.fasta", [("Bulk_1_6", TELOMERE), ("Bulk_5_12", "ACGT" * 100),
+                                        ("Bulk_5_239", "AACCGGTT" * 100)])
+        gff = self.directory / "out.gff"
+        self.utils.run_barrnap(str(fasta), str(gff), str(self.directory / "out.log"))
+        names = [l.split("\t")[0] for l in gff.read_text().splitlines() if not l.startswith("#")]
+        self.assertEqual(sorted(names), ["Bulk_5_12", "Bulk_5_239"])
+        self.assertEqual(len(self.calls_made()), 2)  # failed, then the reordered copy
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()),
+                         ["bin", "calls.txt", "in.fasta", "out.gff", "out.log"])  # no leftovers
+
+    def test_input_barrnap_reads_is_not_rewritten_when_it_works(self):
+        fasta = self.write("in.fasta", [("a", "ACGT" * 100), ("b", TELOMERE)])
+        self.utils.run_barrnap(str(fasta), str(self.directory / "o.gff"), str(self.directory / "o.log"))
+        self.assertEqual(self.calls_made(), [str(fasta)])
+
+    def test_other_barrnap_failures_are_errors(self):
+        fasta = self.write("in.fasta", [("a", "ACGT" * 100)])
+        with mock.patch.dict(os.environ, {"FAKE_BARRNAP_FAIL": "something broke"}):
+            with self.assertRaisesRegex(RuntimeError, "barrnap failed on .*exit status 2.*something broke"):
+                self.utils.run_barrnap(str(fasta), str(self.directory / "o.gff"),
+                                       str(self.directory / "o.log"))
+            error = self.utils.barrnap_worker((str(fasta), str(self.directory / "o.gff"),
+                                               str(self.directory / "o.log"), None))
+            self.assertIn("something broke", error)
+
+    def test_only_unusable_sequences_is_still_an_error(self):
+        fasta = self.write("in.fasta", [("t", TELOMERE)])
+        with self.assertRaisesRegex(RuntimeError, "Unable to guess alphabet"):
+            self.utils.run_barrnap(str(fasta), str(self.directory / "o.gff"), str(self.directory / "o.log"))
+
+    def test_polish_16s_keeps_the_16s_behind_a_telomeric_scaffold(self):
+        fasta = self.write("Bulk_16S_clustered.fasta",
+                           [("Bulk_subsample_1_6", TELOMERE), ("Bulk_subsample_5_12", "ACGT" * 100)])
+        out = self.directory / "Bulk_16S_polished.fasta"
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.polish.polish_16s({"in": str(fasta), "out": str(out)})
+        self.assertEqual(out.read_text(), ">Bulk_subsample_5_12\n" + "ACGT" * 100 + "\n")
+
+    def test_polish_16s_stops_when_barrnap_fails(self):
+        fasta = self.write("in.fasta", [("a", "ACGT" * 100)])
+        with mock.patch.dict(os.environ, {"FAKE_BARRNAP_FAIL": "something broke"}):
+            with self.assertRaises(SystemExit) as stop:
+                self.polish.polish_16s({"in": str(fasta), "out": str(self.directory / "o.fasta")})
+        self.assertIn("something broke", str(stop.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

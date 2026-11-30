@@ -17,6 +17,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import os
+import sys
 import glob
 import shutil
 import random
@@ -32,6 +33,7 @@ from shutil import which
 import matplotlib as mpl
 mpl.use('Agg')
 import matplotlib.pyplot as plt
+from MarkerMAG.barrnap_utils import barrnap_worker
 from MarkerMAG.read_pairing import (
     LEGACY_MATE_SEPARATOR,
     canonical_read_id,
@@ -1897,8 +1899,7 @@ def get_16s_copy_num(args):
             pwd_barrnap_ffn = '%s/%s.ffn' % (barrnap_wd, mag_basename)
             pwd_barrnap_gff = '%s/%s.gff' % (barrnap_wd, mag_basename)
             pwd_barrnap_log = '%s/%s.log' % (barrnap_wd, mag_basename)
-            barrnap_cmd = 'barrnap --quiet -o %s %s > %s 2> %s' % (pwd_barrnap_ffn, pwd_mag_renamed, pwd_barrnap_gff, pwd_barrnap_log)
-            argument_list_for_barrnap.append(barrnap_cmd)
+            argument_list_for_barrnap.append((pwd_mag_renamed, pwd_barrnap_gff, pwd_barrnap_log, pwd_barrnap_ffn))
             rename_seq(pwd_mag_in, pwd_mag_renamed, mag_basename, gnm_to_ctg_connector)
 
         # combine prefixed MAGs
@@ -1910,9 +1911,11 @@ def get_16s_copy_num(args):
 
         # run barrnap with multiprocessing
         pool = mp.Pool(processes=num_threads)
-        pool.map(os.system, argument_list_for_barrnap)
+        barrnap_errors = [e for e in pool.map(barrnap_worker, argument_list_for_barrnap) if e]
         pool.close()
         pool.join()
+        if barrnap_errors:
+            sys.exit('\n'.join(barrnap_errors))
 
         # remove index files
         os.system('rm %s/*.fai' % prefixed_mag_folder)

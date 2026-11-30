@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
 import os
+import sys
 import glob
 import shutil
 import argparse
 from Bio import SeqIO
+from MarkerMAG.barrnap_utils import run_barrnap
 from datetime import datetime
 
 
@@ -39,8 +41,11 @@ def polish_16s(args):
 
     barrnap_stdout   = '%s/%s.log'    % (file_out_path, file_out_base)
     file_out_gff     = '%s/%s.gff'    % (file_out_path, file_out_base)
-    barrnap_cmd = 'barrnap --quiet %s 2> %s > %s' % (file_in, barrnap_stdout, file_out_gff)
-    os.system(barrnap_cmd)
+    try:
+        run_barrnap(file_in, file_out_gff, barrnap_stdout)
+    except RuntimeError as error:
+        # An empty output here would look like "no 16S found" downstream.
+        sys.exit(str(error))
 
     input_seqs = SeqIO.to_dict(SeqIO.parse(file_in, 'fasta'))
     wrote_id = []
