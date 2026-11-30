@@ -4428,6 +4428,10 @@ def link_16s(args, config_dict):
 
         arg_for_cn = {**config_dict, **args}
         arg_for_cn['o']                      = working_directory
+        # The FASTA copies of the reads (as in get_cp_num_cmd below), not
+        # args['r1']/['r2'], which may be FASTQ.
+        arg_for_cn['r1']                     = reads_file_r1_fasta
+        arg_for_cn['r2']                     = reads_file_r2_fasta
         arg_for_cn['cp_mags']                = combined_input_gnms
         arg_for_cn['cp_mag_gff']             = combined_barrnap_gff
         arg_for_cn['linkages']               = combined_linkage_file_by_gnm

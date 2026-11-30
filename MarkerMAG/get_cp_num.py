@@ -36,6 +36,7 @@ import matplotlib.pyplot as plt
 from MarkerMAG.barrnap_utils import barrnap_worker
 from MarkerMAG.read_pairing import (
     LEGACY_MATE_SEPARATOR,
+    bowtie2_reads_option,
     canonical_read_id,
     describe_mate_separator,
     detect_mate_separator,
@@ -1819,6 +1820,8 @@ def get_16s_copy_num(args):
     mate_separator = detect_mate_separator(reads_file_r1, reads_file_r2)
     if not keep_quiet:
         print('Get_cn: read pairs: %s' % describe_mate_separator(mate_separator))
+    # FASTA or FASTQ, from the content (link passes its FASTA copies).
+    reads_option = bowtie2_reads_option(reads_file_r1)
 
     keep_uniq                           = False
     window_len                          = 100
@@ -2001,11 +2004,12 @@ def get_16s_copy_num(args):
         os.system(bowtie_build_cmd)
 
         if reads_subsample_pct_for_mag_cov_gc == 100:
-            mapping_cmd_mag = 'bowtie2 -x %s/%s -1 %s -2 %s -S %s -p %s -f --xeq --no-unal --quiet' % (index_folder, combined_prefixed_mags_no_ext, reads_file_r1, reads_file_r2, sam_file_reads_to_mag, num_threads)
+            mapping_cmd_mag = 'bowtie2 -x %s/%s -1 %s -2 %s -S %s -p %s %s --xeq --no-unal --quiet' % (index_folder, combined_prefixed_mags_no_ext, reads_file_r1, reads_file_r2, sam_file_reads_to_mag, num_threads, reads_option)
         else:
-            mapping_cmd_mag = 'bowtie2 -x %s/%s -1 %s -2 %s -S %s -p %s -f --xeq --no-unal --quiet' % (index_folder, combined_prefixed_mags_no_ext, reads_file_r1_subset, reads_file_r2_subset, sam_file_reads_to_mag, num_threads)
+            mapping_cmd_mag = 'bowtie2 -x %s/%s -1 %s -2 %s -S %s -p %s %s --xeq --no-unal --quiet' % (index_folder, combined_prefixed_mags_no_ext, reads_file_r1_subset, reads_file_r2_subset, sam_file_reads_to_mag, num_threads, reads_option)
         report_and_log((mapping_cmd_mag), pwd_log_file, True)
-        os.system(mapping_cmd_mag)
+        if os.system(mapping_cmd_mag) != 0:
+            sys.exit('Get_cn: mapping reads to MAGs failed: %s' % mapping_cmd_mag)
 
         # remove reads subsets
         if reads_subsample_pct_for_mag_cov_gc != 100:
@@ -2231,9 +2235,10 @@ def get_16s_copy_num(args):
         report_and_log((index_all_16s_cmd), pwd_log_file, True)
         os.system(index_all_16s_cmd)
 
-        map_16s_reads_to_linked_16s_cmd = 'bowtie2 -x %s -1 %s -2 %s -S %s -p %s -f --local --xeq --all --no-unal -N 1 -L 30 --quiet' % (marker_seq_index, reads_file_r1, reads_file_r2, all_16s_sam_file, num_threads)
+        map_16s_reads_to_linked_16s_cmd = 'bowtie2 -x %s -1 %s -2 %s -S %s -p %s %s --local --xeq --all --no-unal -N 1 -L 30 --quiet' % (marker_seq_index, reads_file_r1, reads_file_r2, all_16s_sam_file, num_threads, reads_option)
         report_and_log((map_16s_reads_to_linked_16s_cmd), pwd_log_file, True)
-        os.system(map_16s_reads_to_linked_16s_cmd)
+        if os.system(map_16s_reads_to_linked_16s_cmd) != 0:
+            sys.exit('Get_cn: mapping reads to 16S failed: %s' % map_16s_reads_to_linked_16s_cmd)
 
         if os.stat(all_16s_sam_file).st_size == 0:
             print('Sam file is empty, program exited!')

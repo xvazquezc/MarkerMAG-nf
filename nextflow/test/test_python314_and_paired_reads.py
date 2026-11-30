@@ -717,7 +717,53 @@ class MateNamingTests(unittest.TestCase):
                     self.assertEqual(merged, whole)
 
 
-FAKE_BARRNAP = """#!/usr/bin/env python3
+class ReadFormatTests(unittest.TestCase):
+    """The copy-number step ran bowtie2 -f on FASTQ reads (link passed the
+    original reads, and the seqtk subset of a FASTQ is FASTQ even when named
+    .fa): bowtie2 aborted and the run ended in a KeyError much later."""
+
+    def test_format_comes_from_the_content_not_the_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            fastq_named_fa = directory / "Heavy_R1_subset.fa"
+            write_fastq(fastq_named_fa, ["r1.1"])
+            fasta_named_fq = directory / "reads.fq"
+            fasta_named_fq.write_text(">r1.1\nACGT\n")
+            gzipped = directory / "reads.fastq.gz"
+            write_fastq(gzipped, ["r1.1"])
+            self.assertEqual(PAIRING.sequence_format_of(fastq_named_fa), "fastq")
+            self.assertEqual(PAIRING.bowtie2_reads_option(fastq_named_fa), "-q")
+            self.assertEqual(PAIRING.sequence_format_of(fasta_named_fq), "fasta")
+            self.assertEqual(PAIRING.bowtie2_reads_option(fasta_named_fq), "-f")
+            self.assertEqual(PAIRING.bowtie2_reads_option(gzipped), "-q")
+
+    def test_neither_fasta_nor_fastq_is_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for content in ("", "ACGT\n"):
+                with self.subTest(content=content):
+                    path = Path(directory) / "reads.fa"
+                    path.write_text(content)
+                    with self.assertRaises(ValueError):
+                        PAIRING.bowtie2_reads_option(path)
+
+    def test_copy_number_maps_reads_in_their_own_format(self):
+        get_cp_num = (REPOSITORY / "MarkerMAG" / "get_cp_num.py").read_text()
+        bowtie2_on_reads = [line for line in get_cp_num.splitlines()
+                            if "'bowtie2 -x" in line and "-1 %s -2 %s" in line]
+        self.assertEqual(len(bowtie2_on_reads), 3)
+        for line in bowtie2_on_reads:
+            self.assertNotIn(" -f ", line)
+            self.assertIn("reads_option", line)
+        self.assertIn("mapping reads to MAGs failed", get_cp_num)
+        self.assertIn("mapping reads to 16S failed", get_cp_num)
+
+    def test_link_hands_its_fasta_reads_to_copy_number(self):
+        link = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
+        self.assertIn("arg_for_cn['r1']                     = reads_file_r1_fasta", link)
+        self.assertIn("arg_for_cn['r2']                     = reads_file_r2_fasta", link)
+
+
+FAKE_BARRNAP ="""#!/usr/bin/env python3
 # Like barrnap/nhmmer: the alphabet is guessed from the first sequence, and a
 # sequence without all four bases can't be told from protein. Every other
 # sequence is reported as a full-length 16S. Each call is logged.

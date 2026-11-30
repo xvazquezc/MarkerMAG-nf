@@ -166,6 +166,26 @@ def infer_sequence_format(path):
     raise ValueError(f"Unsupported sequence filename: {path}")
 
 
+def sequence_format_of(path):
+    """'fasta' or 'fastq' from the first character of the (gzipped) file.
+
+    Goes by the content, not the name: e.g. seqtk keeps FASTQ as FASTQ
+    whatever the output is called.
+    """
+    with open_sequences(path) as handle:
+        first = handle.read(1)
+    if first == ">":
+        return "fasta"
+    if first == "@":
+        return "fastq"
+    raise ValueError(f"{path} is neither FASTA nor FASTQ (starts with {first!r})")
+
+
+def bowtie2_reads_option(path):
+    """bowtie2's option for the format of the reads in *path*: -f or -q."""
+    return "-f" if sequence_format_of(path) == "fasta" else "-q"
+
+
 def open_sequences(path, mode="rt"):
     if str(path).lower().endswith(".gz"):
         return gzip.open(path, mode)
