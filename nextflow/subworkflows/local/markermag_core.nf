@@ -1,7 +1,7 @@
 // MARKERMAG_CORE subworkflow
 //
-// Runs the main linkage analysis (LINK_16S) and optionally the standalone
-// copy-number estimation (GET_CP_NUM).
+// Runs the main linkage analysis (LINK_16S) and then, unless --skip_cp_num,
+// the copy-number estimation (GET_CP_NUM).
 //
 // Inputs:
 //   ch_samples : [meta, r1, r2, mag_dir, mag_ext, marker_16s]
@@ -27,8 +27,8 @@ workflow MARKERMAG_CORE {
     LINK_16S ( ch_samples )
 
     //
-    // Optional standalone copy-number estimation (useful for re-running
-    // with different --subsample_pct without re-running the full link step).
+    // Copy number, once (LINK_16S runs with -skip_cn), from the 16S and the
+    // reads-to-16S alignment that linking used.
     //
     ch_cp_num_16s = Channel.empty()
     ch_cp_num_mag = Channel.empty()
@@ -36,8 +36,10 @@ workflow MARKERMAG_CORE {
     if ( !Flags.get(params, 'skip_cp_num') ) {
         ch_get_cp_inputs = ch_samples
             .join( LINK_16S.out.linkages_gnm, by: 0 )
-            .map { meta, r1, r2, mag_dir, mag_ext, marker, linkages ->
-                tuple(meta, r1, r2, mag_dir, mag_ext, marker, linkages)
+            .join( LINK_16S.out.qc_16s, by: 0 )
+            .join( LINK_16S.out.sam_16s, by: 0 )
+            .map { meta, r1, r2, mag_dir, mag_ext, _marker, linkages, qc_16s, sam_16s ->
+                tuple(meta, r1, r2, mag_dir, mag_ext, qc_16s, linkages, sam_16s)
             }
 
         GET_CP_NUM ( ch_get_cp_inputs )

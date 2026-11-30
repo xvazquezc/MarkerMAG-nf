@@ -6,6 +6,11 @@
 //
 // -no_polish and -no_cluster are always passed because POLISH_16S and
 // UCLUST_16S have already been run as separate upstream processes.
+//
+// -skip_cn is always passed: copy number is estimated once, by GET_CP_NUM,
+// with what link would have given it (the length-filtered 16S, link's
+// reads-to-16S alignment and link's settings). A copy-number failure then
+// does not cost the linking, which is kept.
 
 process LINK_16S {
     tag   "${meta.id}"
@@ -24,15 +29,16 @@ process LINK_16S {
           emit: linkages_gnm
     tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_linkages_by_contig.txt"),
           optional: true, emit: linkages_ctg
-    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_copy_num_by_16S.txt"),
-          optional: true, emit: cp_num_16s
-    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_copy_num_by_MAG.txt"),
-          optional: true, emit: cp_num_mag
+    // The 16S of at least --min_16s_len bp that linking used.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/*_unpolished_min${params.min_16s_len}bp.fasta"),
+          emit: qc_16s
+    // Reads mapped to those 16S, sorted by read name.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd1_wd/${meta.id}_input_reads_to_16S_sorted.sam"),
+          emit: sam_16s
     tuple val(meta), path("${meta.id}_MarkerMAG_wd/*.log"),
           emit: log
 
     script:
-    def skip_cn_flag = Flags.get(params, 'skip_cp_num') ? '-skip_cn' : ''
     """
     MarkerMAG link                   \\
         -p       ${meta.id}          \\
@@ -50,6 +56,6 @@ process LINK_16S {
         -aln_pct     ${params.aln_pct}     \\
         -no_polish                   \\
         -no_cluster                  \\
-        ${skip_cn_flag}
+        -skip_cn
     """
 }

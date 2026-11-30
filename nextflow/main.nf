@@ -85,9 +85,12 @@ def help_message() {
                        (tool default: 35)
 
     ── Copy number estimation ────────────────────────────────────────────────────
-      --skip_cp_num    Skip copy number estimation inside LINK_16S       [default: ${params.skip_cp_num}]
+      --skip_cp_num    Skip copy number estimation (GET_CP_NUM)          [default: ${params.skip_cp_num}]
       --subsample_pct  % of reads used for MAG coverage estimation       [default: ${params.subsample_pct}]
                        (tool default: 25)
+      --ignore_lowest_pct   % of lowest 16S depths left out              [default: ${params.ignore_lowest_pct}]
+      --ignore_highest_pct  % of highest 16S depths left out             [default: ${params.ignore_highest_pct}]
+                       (link defaults: 45 and 5; get_cp_num's own: 25 and 25)
 
 
     ── Resource ceilings ─────────────────────────────────────────────────────────

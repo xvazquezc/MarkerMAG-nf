@@ -316,7 +316,11 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
 + `uclust_16s/`: clustered 16S FASTA, VSEARCH `.uc` table, and membership table.
 + `polish_16s/`: Barrnap-polished 16S FASTA.
 + `link_16s/`: MarkerMAG linkage tables, logs, plots, and working outputs.
-+ `get_cp_num/`: standalone copy-number outputs when enabled.
++ `get_cp_num/`: copy number of the linked 16S (unless `--skip_cp_num`).
+  Estimated once, after linking (LINK_16S runs with `-skip_cn`), from the
+  16S and the reads-to-16S alignment that linking used and with link's
+  settings, so the results are those of `MarkerMAG link`. A failure here
+  keeps the linking results.
 
 The top-level `linkages_summary.tsv` maps each sample to its persistent
 genome-level linkage table.

@@ -1,7 +1,10 @@
-// GET_CP_NUM — standalone copy-number estimation.
+// GET_CP_NUM — copy number of the linked 16S rRNA genes.
 //
-// Can be run independently of LINK_16S (e.g. with different --subsample_pct)
-// or when -skip_cn was passed to LINK_16S.
+// The only copy-number estimate (LINK_16S always runs with -skip_cn). It is
+// given what `MarkerMAG link` gives its own copy-number step: the 16S that
+// passed link's length filter, link's reads-to-16S alignment, and link's
+// settings and defaults (get_cp_num's own defaults differ: -aln_len 50,
+// -ignore_lowest_pct 25, -ignore_highest_pct 25).
 
 process GET_CP_NUM {
     tag   "${meta.id}"
@@ -11,7 +14,7 @@ process GET_CP_NUM {
 
     input:
     tuple val(meta), path(r1), path(r2), path(mag_dir), val(mag_ext),
-          path(marker_16s), path(linkages_gnm)
+          path(marker_16s), path(linkages_gnm), path(sam_16s)
 
     output:
     tuple val(meta), path("${meta.id}_get_16S_cp_num_wd/${meta.id}_copy_num_by_16S.txt"),
@@ -29,7 +32,12 @@ process GET_CP_NUM {
         -mag         ${mag_dir}      \\
         -x           ${mag_ext}      \\
         -linkages    ${linkages_gnm} \\
+        -sam_16s_sorted_by_read ${sam_16s} \\
         -t           ${task.cpus}    \\
-        -subsample_pct ${params.subsample_pct}
+        -mismatch    ${params.mismatch} \\
+        -aln_len     ${params.aln_len}  \\
+        -subsample_pct      ${params.subsample_pct}      \\
+        -ignore_lowest_pct  ${params.ignore_lowest_pct}  \\
+        -ignore_highest_pct ${params.ignore_highest_pct}
     """
 }
