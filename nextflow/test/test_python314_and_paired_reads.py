@@ -902,6 +902,35 @@ class BarrnapTests(unittest.TestCase):
                 self.polish.polish_16s({"in": str(fasta), "out": str(self.directory / "o.fasta")})
         self.assertIn("something broke", str(stop.exception))
 
+    # link's 16S quality control: every sequence is saved before the length
+    # filter, then the filtered set is written as before.
+    def qc(self, records, no_polish, min_len=1200):
+        link_16s = importlib.import_module("MarkerMAG.link_16s")
+        fasta = self.write("in.fasta", records)
+        kept, every = self.directory / "kept.fasta", self.directory / "all.fasta"
+        link_16s.qc_16s(str(fasta), str(kept), None, None, None, no_polish, min_len, True, 99,
+                        file_out_all=str(every))
+        read = lambda path: [(r.id, str(r.seq)) for r in SeqIO.parse(str(path), "fasta")]
+        return read(kept), read(every)
+
+    def test_qc_saves_every_sequence_then_the_filtered_ones(self):
+        records = [("long1", "ACGT" * 350), ("short", "ACGT" * 200), ("long2", "TGCA" * 310)]
+        kept, every = self.qc(records, no_polish=True)
+        self.assertEqual(every, records)
+        self.assertEqual(kept, [records[0], records[2]])
+
+    def test_qc_with_polishing_saves_every_16s_barrnap_found(self):
+        records = [("long1", "ACGT" * 350), ("short", "ACGT" * 200), ("telomere", TELOMERE)]
+        kept, every = self.qc(records, no_polish=False)
+        self.assertEqual(every, records[:2])  # the fake barrnap finds no 16S in the telomere
+        self.assertEqual(kept, records[:1])
+
+    def test_qc_with_nothing_long_enough_is_an_error(self):
+        with self.assertRaises(SystemExit) as stop:
+            self.qc([("short", "ACGT" * 200)], no_polish=True)
+        self.assertIn("at least 1200 bp", str(stop.exception))
+        self.assertTrue((self.directory / "all.fasta").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1281,7 +1281,25 @@ def parse_uclust_output(uclust_output_table, cluster_to_member_file):
     cluster_to_member_file_handle.close()
 
 
-def qc_16s(file_in, file_out_ffn, uclust_op_fasta, uclust_op_uc, uclust_op_txt, no_polish, min_16s_len, no_cluster, uclust_iden_cutoff):
+def write_16s(records, file_out):
+    """Write (id, seq) records; a repeated id gets _2, _3, ... (as before)."""
+    wrote_id = []
+    with open(file_out, 'w') as file_out_handle:
+        for seq_id, seq in records:
+            if seq_id not in wrote_id:
+                file_out_handle.write('>%s\n%s\n' % (seq_id, seq))
+            else:
+                file_out_handle.write('>%s_%s\n%s\n' % (seq_id, (wrote_id.count(seq_id) + 1), seq))
+            wrote_id.append(seq_id)
+
+
+def qc_16s(file_in, file_out_ffn, uclust_op_fasta, uclust_op_uc, uclust_op_txt, no_polish, min_16s_len, no_cluster, uclust_iden_cutoff,
+           file_out_all=None):
+    """16S for linking: those of at least min_16s_len bp (with polishing,
+    the 16S barrnap finds in them), clustered unless no_cluster.
+
+    file_out_all: where to save every sequence before the length filter.
+    """
 
     file_out_path, file_out_base, file_out_ext = sep_path_basename_ext(file_out_ffn)
     barrnap_stdout      = '%s/%s.log'       % (file_out_path, file_out_base)
@@ -1297,22 +1315,11 @@ def qc_16s(file_in, file_out_ffn, uclust_op_fasta, uclust_op_uc, uclust_op_txt, 
             # An empty output here would look like "no 16S found" downstream.
             sys.exit(str(error))
 
-        wrote_id = []
-        file_out_ffn_handle = open(file_out_ffn, 'w')
+        all_16s = []
         for each_16s in SeqIO.parse(file_out_ffn_tmp, 'fasta'):
             seq_id = each_16s.id
             if seq_id.startswith('16S_rRNA::'):
-                seq_id_polished = seq_id[10:].split(':')[0]
-                if len(each_16s.seq) >= min_16s_len:
-                    if seq_id_polished not in wrote_id:
-                        file_out_ffn_handle.write('>%s\n' % seq_id_polished)
-                        file_out_ffn_handle.write('%s\n' % str(each_16s.seq))
-                        wrote_id.append(seq_id_polished)
-                    else:
-                        file_out_ffn_handle.write('>%s_%s\n' % (seq_id_polished, (wrote_id.count(seq_id_polished) + 1)))
-                        file_out_ffn_handle.write('%s\n' % str(each_16s.seq))
-                        wrote_id.append(seq_id_polished)
-        file_out_ffn_handle.close()
+                all_16s.append((seq_id[10:].split(':')[0], str(each_16s.seq)))
 
         # remove tmp files
         os.system('rm %s' % file_out_ffn_tmp)
@@ -1320,17 +1327,26 @@ def qc_16s(file_in, file_out_ffn, uclust_op_fasta, uclust_op_uc, uclust_op_txt, 
 
     # only filter input 16S by length
     else:
-        file_out_ffn_handle = open(file_out_ffn, 'w')
-        for each_16s in SeqIO.parse(file_in, 'fasta'):
-            if len(each_16s.seq) >= min_16s_len:
-                file_out_ffn_handle.write('>%s\n' % each_16s.id)
-                file_out_ffn_handle.write('%s\n' % str(each_16s.seq))
-        file_out_ffn_handle.close()
+        all_16s = [(each_16s.id, str(each_16s.seq)) for each_16s in SeqIO.parse(file_in, 'fasta')]
+
+    # Every sequence is saved before the length filter; then the filter.
+    if no_polish is False:
+        if file_out_all is not None:
+            write_16s(all_16s, file_out_all)
+        write_16s([r for r in all_16s if len(r[1]) >= min_16s_len], file_out_ffn)
+    else:
+        # IDs written as they are (no _2 suffixes), as before.
+        if file_out_all is not None:
+            with open(file_out_all, 'w') as handle:
+                handle.writelines('>%s\n%s\n' % r for r in all_16s)
+        with open(file_out_ffn, 'w') as handle:
+            handle.writelines('>%s\n%s\n' % r for r in all_16s if len(r[1]) >= min_16s_len)
+    kept = sum(1 for r in all_16s if len(r[1]) >= min_16s_len)
+    print('16S quality control: %s of %s sequences are at least %s bp' % (kept, len(all_16s), min_16s_len))
 
     # check if there are no qualified sequences
     if os.stat(file_out_ffn).st_size == 0:
-        print('No input 16S rRNA gene sequences passed quality control, program exited!')
-        exit()
+        sys.exit('No input 16S rRNA gene sequences passed quality control (at least %s bp), program exited!' % min_16s_len)
 
     # cluster 16S
     if no_cluster is False:
@@ -2522,6 +2538,8 @@ def link_16s(args, config_dict):
     input_16s_qc_no_ext    = '%s/%s.qualified'      % (input_16s_folder_in_wd, marker_base)
 
     if no_polish is True:
+        qc_16s_all                  = '%s/%s_unpolished_all%s'             % (input_16s_folder_in_wd, marker_base, marker_ext)
+        qc_16s_all_in_wd            = '%s/%s_unpolished_all%s'             % (working_directory, marker_base, marker_ext)
         qc_16s_no_cluster           = '%s/%s_unpolished_min%sbp%s'         % (input_16s_folder_in_wd, marker_base, min_len_16s, marker_ext)
         qc_16s_no_cluster_no_ext    = '%s/%s_unpolished_min%sbp'           % (input_16s_folder_in_wd, marker_base, min_len_16s)
         qc_16s_clustered            = '%s/%s_unpolished_min%sbp_c%s%s'     % (input_16s_folder_in_wd, marker_base, min_len_16s, cluster_iden, marker_ext)
@@ -2532,6 +2550,8 @@ def link_16s(args, config_dict):
         qc_16s_no_cluster_in_wd     = '%s/%s_unpolished_min%sbp%s'         % (working_directory, marker_base, min_len_16s, marker_ext)
         qc_16s_clustered_in_wd      = '%s/%s_unpolished_min%sbp_c%s%s'     % (working_directory, marker_base, min_len_16s, cluster_iden, marker_ext)
     else:
+        qc_16s_all                  = '%s/%s_polished_all%s'               % (input_16s_folder_in_wd, marker_base, marker_ext)
+        qc_16s_all_in_wd            = '%s/%s_polished_all%s'               % (working_directory, marker_base, marker_ext)
         qc_16s_no_cluster           = '%s/%s_polished_min%sbp%s'           % (input_16s_folder_in_wd, marker_base, min_len_16s, marker_ext)
         qc_16s_no_cluster_no_ext    = '%s/%s_polished_min%sbp'             % (input_16s_folder_in_wd, marker_base, min_len_16s)
         qc_16s_clustered            = '%s/%s_polished_min%sbp_c%s%s'       % (input_16s_folder_in_wd, marker_base, min_len_16s, cluster_iden, marker_ext)
@@ -2559,9 +2579,11 @@ def link_16s(args, config_dict):
         report_and_log(('Rd1: cluster at %s%s identity and keep only the longest one in each cluster' % (cluster_iden, '%')), pwd_log_file, keep_quiet)
 
     qc_16s(input_16s_in_wd, qc_16s_no_cluster, qc_16s_clustered, qc_16s_cluster_uc, qc_16s_cluster_txt,
-           no_polish, min_len_16s, no_cluster, cluster_iden)
+           no_polish, min_len_16s, no_cluster, cluster_iden, file_out_all=qc_16s_all)
 
     os.system('cp %s %s/' % (input_16s_qc, working_directory))
+    os.system('cp %s %s/' % (qc_16s_all, working_directory))
+    report_and_log(('Rd1: all 16S rRNA gene sequences before the length filter exported to: %s' % qc_16s_all_in_wd[(len(working_directory) + 1):]), pwd_log_file, keep_quiet)
     os.system('rm %s' % input_16s_in_wd)
     report_and_log(('Rd1: qualified 16S rRNA gene sequences exported to: %s' % input_16s_qc_in_wd[(len(working_directory) + 1):]), pwd_log_file, keep_quiet)
 
