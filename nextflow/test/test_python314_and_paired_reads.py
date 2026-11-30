@@ -757,6 +757,27 @@ class ReadFormatTests(unittest.TestCase):
         self.assertIn("mapping reads to MAGs failed", get_cp_num)
         self.assertIn("mapping reads to 16S failed", get_cp_num)
 
+    def test_copy_number_reads_depth_of_linked_mags_only(self):
+        # samtools depth -a gives a line per base of every MAG (~35 GB for
+        # 289 MAGs); loading it all was killed at 64 GB.
+        get_cp_num = importlib.import_module("MarkerMAG.get_cp_num")
+        with tempfile.TemporaryDirectory() as directory:
+            depth_file = Path(directory) / "depth.txt"
+            depth_file.write_text(
+                "1___C___ctgA\t1\t0\n"
+                "1___C___ctgA\t2\t3\n"
+                "1___C___ctgB\t1\t5\n"
+                "10___C___ctgC\t1\t7\n"   # MAG 10, not MAG 1
+                "2___C___ctgD\t1\t9\n")
+            self.assertEqual(
+                get_cp_num.read_mag_depth(depth_file, {"1"}, "___C___", 100),
+                {"1": {"1___C___ctgA": {"1": 0, "2": 3}, "1___C___ctgB": {"1": 5}}})
+            # Reads subsampled to 25%: depths are scaled back up.
+            self.assertEqual(
+                get_cp_num.read_mag_depth(depth_file, {"10", "2"}, "___C___", 25),
+                {"10": {"10___C___ctgC": {"1": 28}}, "2": {"2___C___ctgD": {"1": 36}}})
+            self.assertEqual(get_cp_num.read_mag_depth(depth_file, set(), "___C___", 25), {})
+
     def test_link_hands_its_fasta_reads_to_copy_number(self):
         link = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
         self.assertIn("arg_for_cn['r1']                     = reads_file_r1_fasta", link)

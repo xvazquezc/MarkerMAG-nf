@@ -466,6 +466,25 @@ def get_no_ignored_dict_from_str(r2_16s_refs_no_ignored_dict_str):
     return no_ignored_dict_from_str
 
 
+def read_mag_depth(depth_file, mags, gnm_to_ctg_connector, subsample_pct):
+    """{MAG: {contig: {position (str): depth}}} from samtools depth output,
+    for the given MAGs only; depths scaled up when the reads were subsampled.
+
+    The output of samtools depth -a has a line per base of every MAG
+    (~35 GB for 1.1 Gbp of MAGs): all of it does not fit in memory.
+    """
+    scale = 1 if subsample_pct == 100 else round(100 / subsample_pct)
+    depth = {}
+    with open(depth_file) as lines:
+        for line in lines:
+            if line.split(gnm_to_ctg_connector, 1)[0] not in mags:
+                continue
+            seq_id, seq_pos, pos_depth = line.rstrip('\n').split('\t')[:3]
+            gnm_id = seq_id.split(gnm_to_ctg_connector)[0]
+            depth.setdefault(gnm_id, {}).setdefault(seq_id, {})[seq_pos] = int(pos_depth) * scale
+    return depth
+
+
 def get_mag_gc_bias_worker(argument_list):
 
     mag                                 = argument_list[0]
@@ -2166,24 +2185,13 @@ def get_16s_copy_num(args):
         os.mkdir(mag_gc_bias_op_folder)
         os.mkdir(mag_depth_GC_content_folder)
 
-        report_and_log(('Get_cn: reading in depth file'), pwd_log_file, keep_quiet)
-        seq_pos_depth_dict_gnm_ctg = {}
-        with open(sam_file_reads_to_mag_filtered_sorted_depth) as sfrtmfsd:
-            for each_bp in sfrtmfsd:
-                each_bp_split = each_bp.strip().split('\t')
-                seq_id = each_bp_split[0]
-                gnm_id = seq_id.split(gnm_to_ctg_connector)[0]
-                seq_pos = each_bp_split[1]
-                pos_depth = int(each_bp_split[2])
-                if reads_subsample_pct_for_mag_cov_gc != 100:
-                    pos_depth = pos_depth * round(100/reads_subsample_pct_for_mag_cov_gc)
-
-                # get seq_pos_depth_dict_gnm_ctg
-                if gnm_id not in seq_pos_depth_dict_gnm_ctg:
-                    seq_pos_depth_dict_gnm_ctg[gnm_id] = dict()
-                if seq_id not in seq_pos_depth_dict_gnm_ctg[gnm_id]:
-                    seq_pos_depth_dict_gnm_ctg[gnm_id][seq_id] = dict()
-                seq_pos_depth_dict_gnm_ctg[gnm_id][seq_id][seq_pos] = pos_depth
+        # The depth of every position of every MAG (samtools depth -a: one
+        # line per base, ~35 GB for 1.1 Gbp of MAGs) is far too much to hold
+        # in memory, and only the MAGs with a linked 16S are used.
+        report_and_log(('Get_cn: reading in depth file (MAGs with linked 16S only)'), pwd_log_file, keep_quiet)
+        seq_pos_depth_dict_gnm_ctg = read_mag_depth(sam_file_reads_to_mag_filtered_sorted_depth,
+                                                    set(gnm_to_linked_16s_dict), gnm_to_ctg_connector,
+                                                    reads_subsample_pct_for_mag_cov_gc)
 
         # make this multiprocessing
         get_gc_bias_argument_lol = []
@@ -2195,8 +2203,13 @@ def get_16s_copy_num(args):
             current_mag_region_to_ignore_dict   = region_to_ignore_dict.get(mag, dict())
             current_mag_ctg_set                 = mag_to_ctg_dict[mag]
 
+            # Only this MAG's contigs: every argument list is pickled to a
+            # pool worker, and all MAGs' contigs can be > 1 GB.
+            current_mag_ctg_seq_dict            = {ctg: ctg_seq_dict[ctg] for ctg in current_mag_ctg_set}
+            current_mag_ctg_len_dict            = {ctg: ctg_len_dict[ctg] for ctg in current_mag_ctg_set}
+
             current_mag_argument_list = [mag, current_mag_ctg_set, current_mag_pos_depth_dict,
-                                         ctg_seq_dict, ctg_len_dict, ctg_len_cutoff,
+                                         current_mag_ctg_seq_dict, current_mag_ctg_len_dict, ctg_len_cutoff,
                                          current_mag_region_to_ignore_dict,
                                          ignore_ends_len_mag, window_len, mag_gc_content_dict,
                                          gnm_to_linked_16s_gc_content_dict,
@@ -2216,6 +2229,13 @@ def get_16s_copy_num(args):
         # header: 'MAG\tDepth(x)\tGC(%)\n'
         os.system('cat %s/*.txt > %s' % (mag_depth_GC_content_folder, mag_depth_GC_content_file))
         os.system('rm -r %s' % mag_depth_GC_content_folder)
+
+        # The per-base depth and the reads-to-MAGs SAM are large and not
+        # used again.
+        if not args.get('tmp', False):
+            for intermediate in (sam_file_reads_to_mag_filtered_sorted_depth, sam_file_reads_to_mag_filtered_sorted):
+                if os.path.isfile(intermediate):
+                    os.remove(intermediate)
     else:
         mag_depth_GC_content_file = mag_depth_gc_txt
         mag_gc_bias_op_folder = mag_gc_bias_folder

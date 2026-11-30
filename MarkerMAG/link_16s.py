@@ -4463,6 +4463,13 @@ def link_16s(args, config_dict):
         else:
             report_and_log(('Estimating copy number of linked 16S rRNA genes in MAGs failed'), pwd_log_file, keep_quiet)
 
+    # The FASTA copies of FASTQ input reads are as large as the reads and are
+    # not needed once linking and copy number are done.
+    if keep_tmp is False:
+        for reads_copy, reads_input in ((reads_file_r1_fasta, reads_file_r1), (reads_file_r2_fasta, reads_file_r2)):
+            if reads_copy != reads_input and os.path.isfile(reads_copy):
+                os.remove(reads_copy)
+
     # Final report
     report_and_log(('All done!'), pwd_log_file, keep_quiet)
 
