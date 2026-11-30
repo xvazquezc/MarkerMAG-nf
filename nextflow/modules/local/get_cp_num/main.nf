@@ -3,8 +3,7 @@
 // The only copy-number estimate (LINK_16S always runs with -skip_cn). It is
 // given what `MarkerMAG link` gives its own copy-number step: the 16S that
 // passed link's length filter, link's reads-to-16S alignment, and link's
-// settings and defaults (get_cp_num's own defaults differ: -aln_len 50,
-// -ignore_lowest_pct 25, -ignore_highest_pct 25).
+// settings (`MarkerMAG get_cp_num` alone defaults to -aln_len 50; link: 45).
 
 process GET_CP_NUM {
     tag   "${meta.id}"

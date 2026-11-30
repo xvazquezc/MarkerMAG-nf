@@ -90,7 +90,7 @@ def help_message() {
                        (tool default: 25)
       --ignore_lowest_pct   % of lowest 16S depths left out              [default: ${params.ignore_lowest_pct}]
       --ignore_highest_pct  % of highest 16S depths left out             [default: ${params.ignore_highest_pct}]
-                       (link defaults: 45 and 5; get_cp_num's own: 25 and 25)
+                       (tool defaults: 25 and 25)
 
 
     ── Resource ceilings ─────────────────────────────────────────────────────────
