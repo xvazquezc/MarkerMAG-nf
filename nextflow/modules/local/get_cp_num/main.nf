@@ -37,6 +37,7 @@ process GET_CP_NUM {
         -aln_len     ${params.aln_len}  \\
         -subsample_pct      ${params.subsample_pct}      \\
         -ignore_lowest_pct  ${params.ignore_lowest_pct}  \\
-        -ignore_highest_pct ${params.ignore_highest_pct}
+        -ignore_highest_pct ${params.ignore_highest_pct} \\
+        -seed               ${params.cp_num_seed}
     """
 }

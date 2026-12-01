@@ -16,9 +16,11 @@ process LINK_16S {
     tag   "${meta.id}"
     label 'process_high'
 
+    // The reads-to-16S SAM is only for GET_CP_NUM (~10 GB for a full
+    // sample): not published.
     publishDir { "${params.outdir}/${meta.id}/link_16s" }, mode: 'copy',
                saveAs: { filename ->
-                   filename.contains('_MarkerMAG_wd') ? filename : null
+                   filename.contains('_MarkerMAG_wd') && !filename.endsWith('.sam') ? filename : null
                }
 
     input:

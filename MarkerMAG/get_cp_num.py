@@ -21,6 +21,7 @@ import sys
 import glob
 import shutil
 import random
+import subprocess
 import argparse
 import numpy as np
 from Bio import SeqIO
@@ -777,54 +778,148 @@ def parse_sam16s_worker(argument_list):
     MappingRecord_file_handle.close()
 
 
+def passes_mismatch(fields, ref_len_dict, aln_len_cutoff, mismatch_cutoff):
+    """Whether one SAM alignment (split fields) is kept: not clipped at both
+    ends, at most mismatch_cutoff % mismatches, at least aln_len_cutoff bp
+    aligned, and clipped only at a contig end. An unaligned record ('*')
+    is kept."""
+    ref_id = fields[2]
+    ref_pos = int(fields[3])
+    cigar = fields[5]
+    if cigar == '*':
+        return True
+    cigar_splitted = cigar_splitter(cigar)
+    if check_both_ends_clipping(cigar_splitted) is not False:
+        return False
+    r1_aligned_len, r1_aligned_pct, r1_clipping_len, r1_clipping_pct, r1_mismatch_pct = get_cigar_stats(cigar_splitted)
+    if r1_mismatch_pct > mismatch_cutoff or r1_aligned_len < aln_len_cutoff:
+        return False
+    # check if clp in middle
+    if ('S' not in cigar) and ('s' not in cigar):
+        return True
+    clip_in_middle = True
+    if (cigar_splitted[0][-1] in ['S', 's']) and (ref_pos == 1):
+        clip_in_middle = False
+    if cigar_splitted[-1][-1] in ['S', 's']:
+        if (ref_pos + r1_aligned_len - 1) == ref_len_dict[ref_id]:
+            clip_in_middle = False
+    return clip_in_middle is False
+
+
+def sq_name_and_length(header_line):
+    """(SN, LN) of an @SQ header line."""
+    name, length = '', 0
+    for element in header_line.strip().split('\t'):
+        if element.startswith('SN:'):
+            name = element[3:]
+        if element.startswith('LN:'):
+            length = int(element[3:])
+    return name, length
+
+
 def remove_high_mismatch(sam_in, aln_len_cutoff, mismatch_cutoff, sam_out):
 
     sam_out_handle = open(sam_out, 'w')
     ref_len_dict = {}
     with open(sam_in) as si:
         for each_read in si:
-            each_read_split = each_read.strip().split('\t')
             if each_read.startswith('@'):
                 sam_out_handle.write(each_read)
-
-                marker_id = ''
-                marker_len = 0
-                for each_element in each_read_split:
-                    if each_element.startswith('SN:'):
-                        marker_id = each_element[3:]
-                    if each_element.startswith('LN:'):
-                        marker_len = int(each_element[3:])
+                marker_id, marker_len = sq_name_and_length(each_read)
                 ref_len_dict[marker_id] = marker_len
-
-            else:
-                ref_id = each_read_split[2]
-                ref_pos = int(each_read_split[3])
-                cigar = each_read_split[5]
-                if cigar == '*':
-                    sam_out_handle.write(each_read)
-                else:
-                    cigar_splitted = cigar_splitter(cigar)
-                    both_ends_clp = check_both_ends_clipping(cigar_splitted)
-                    if both_ends_clp is False:
-                        r1_aligned_len, r1_aligned_pct, r1_clipping_len, r1_clipping_pct, r1_mismatch_pct = get_cigar_stats(cigar_splitted)
-                        if r1_mismatch_pct <= mismatch_cutoff:
-
-                            if r1_aligned_len >= aln_len_cutoff:
-
-                                # check if clp in middle
-                                if ('S' not in cigar) and ('s' not in cigar):
-                                    sam_out_handle.write(each_read)
-                                else:
-                                    clip_in_middle = True
-                                    if (cigar_splitted[0][-1] in ['S', 's']) and (ref_pos == 1):
-                                        clip_in_middle = False
-                                    if (cigar_splitted[-1][-1] in ['S', 's']):
-                                        if (ref_pos + r1_aligned_len - 1) == ref_len_dict[ref_id]:
-                                            clip_in_middle = False
-
-                                    if clip_in_middle is False:
-                                        sam_out_handle.write(each_read)
+            elif passes_mismatch(each_read.strip().split('\t'), ref_len_dict, aln_len_cutoff, mismatch_cutoff):
+                sam_out_handle.write(each_read)
     sam_out_handle.close()
+
+
+def filter_mag_alignments(sam_lines, sam_out, aln_len_cutoff, mismatch_cutoff, mate_separator, mags, gnm_to_ctg_connector):
+    """Streaming filter of reads-to-MAG alignments for depth: SAM lines in,
+    SAM written to sam_out. Returns counts.
+
+    Same result as remove_high_mismatch, then keep_only_both_mapped_reads,
+    then keeping only alignments to contigs of *mags* (the depth of a
+    position depends only on the alignments there). It holds only the
+    current pair: bowtie2 writes the records of a pair next to each other.
+    """
+    ref_len_dict = {}
+    counts = {'alignments': 0, 'pairs': 0, 'pairs_kept': 0, 'written': 0}
+    pair_id, pair = None, []
+
+    def flush():
+        if not pair:
+            return
+        counts['pairs'] += 1
+        kept = [(fields, line) for fields, line in pair
+                if passes_mismatch(fields, ref_len_dict, aln_len_cutoff, mismatch_cutoff)]
+        if len({sam_read_id_and_mate(fields, mate_separator)[1] for fields, _ in kept}) == 2:
+            counts['pairs_kept'] += 1
+            for fields, line in kept:
+                if fields[5] != '*' and fields[2].split(gnm_to_ctg_connector, 1)[0] in mags:
+                    sam_out.write(line)
+                    counts['written'] += 1
+
+    for line in sam_lines:
+        if line.startswith('@'):
+            sam_out.write(line)
+            if line.startswith('@SQ'):
+                name, length = sq_name_and_length(line)
+                ref_len_dict[name] = length
+            continue
+        counts['alignments'] += 1
+        fields = line.rstrip('\n').split('\t')
+        read_id = canonical_read_id(fields[0], mate_separator)
+        if read_id != pair_id:
+            flush()
+            pair_id, pair = read_id, []
+        pair.append((fields, line))
+    flush()
+    return counts
+
+
+def stream_mag_depth(bowtie2_cmd, depth_file, aln_len_cutoff, mismatch_cutoff, mate_separator, mags,
+                     gnm_to_ctg_connector, tmp_prefix, num_threads):
+    """Per-base depth of the given MAGs' contigs from bowtie2's alignments,
+    without writing them to disk:
+
+        bowtie2 | filter_mag_alignments | samtools sort -u | samtools depth -a > depth_file
+
+    Only the alignments to those MAGs are sorted, with num_threads threads
+    (as the other samtools sort calls; samtools' default memory per thread).
+    Exits on any failure.
+    """
+    bowtie2 = subprocess.Popen(bowtie2_cmd, stdout=subprocess.PIPE, text=True)
+    sort = subprocess.Popen(['samtools', 'sort', '-u', '--threads', str(num_threads), '-T', tmp_prefix, '-'],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    with open(depth_file, 'w') as depth_out:
+        depth = subprocess.Popen(['samtools', 'depth', '-a', '-'], stdin=sort.stdout, stdout=depth_out)
+    sort.stdout.close()  # samtools depth now holds the only read end
+    counts, problem = None, None
+    try:
+        counts = filter_mag_alignments(bowtie2.stdout, sort.stdin, aln_len_cutoff, mismatch_cutoff,
+                                       mate_separator, mags, gnm_to_ctg_connector)
+    except BrokenPipeError:
+        problem = 'samtools sort stopped reading'
+    finally:
+        try:
+            sort.stdin.close()
+        except BrokenPipeError:
+            pass
+    statuses = {'bowtie2': bowtie2.wait(), 'samtools sort': sort.wait(), 'samtools depth': depth.wait()}
+    failed = ['%s (exit status %s)' % (name, status) for name, status in statuses.items() if status != 0]
+    if failed or problem:
+        sys.exit('Get_cn: getting MAG depth failed: %s; command: %s' % (', '.join(failed) or problem, ' '.join(bowtie2_cmd)))
+    return counts
+
+
+def read_linked_mags(linkage_file):
+    """The MAGs (GenomicSeq column) of a linkages_by_genome file."""
+    mags = set()
+    with open(linkage_file) as linkages:
+        for line in linkages:
+            fields = line.rstrip('\n').split('\t')
+            if len(fields) > 1 and fields[0] != 'MarkerGene':
+                mags.add(fields[1])
+    return mags
 
 
 def get_cigar_aln_len(cigar_splitted):
@@ -955,9 +1050,23 @@ def get_well_aligned_reads_pct_dict(mapped_to_linked_16s_sam, mapped_to_all_16s_
     return well_assigned_reads_pct_dict
 
 
+DEFAULT_SEED = 42
+
+
+def pick_one_ref(read_id, refs, seed=DEFAULT_SEED):
+    """One of *refs* (the 16S a read maps to), chosen at random, but the
+    same for a read in every run: seeded by *seed* and the read ID, from the
+    refs in sorted order. It does not depend on the order of the refs (a set,
+    whose order changes between Python processes) or of the reads."""
+    refs = sorted(refs)
+    if len(refs) == 1:
+        return refs[0]
+    return random.Random('%s\t%s' % (seed, read_id)).choice(refs)
+
+
 def filter_sam_file(splitted_sam_mp_file_set, min_insert_size_16s, both_pair_mapped, keep_uniq,
                     sam_file_sorted, sam_file_filtered, sam_file_filtered_random,
-                    mate_separator=LEGACY_MATE_SEPARATOR):
+                    mate_separator=LEGACY_MATE_SEPARATOR, seed=DEFAULT_SEED):
 
     # read filter results into dict
     large_insert_size_paired_read_num = 0
@@ -1106,12 +1215,13 @@ def filter_sam_file(splitted_sam_mp_file_set, min_insert_size_16s, both_pair_map
                 read_len_dict[read_id] = read_len
 
     # randomly select one ref for reads mapped to multiple 16S rRNA gene sequences
+    # (reproducibly: the same seed gives the same choice for each read)
     ref_to_read_dict_overall = {}
     ref_to_read_dict_random_one = {}
     read_to_ref_dict_random_one = {}
     for each_read in read_to_ref_dict:
-        matched_ref_list = [i for i in read_to_ref_dict[each_read]]
-        random_ref = random.sample(matched_ref_list, 1)[0]
+        matched_ref_list = sorted(read_to_ref_dict[each_read])
+        random_ref = pick_one_ref(each_read, matched_ref_list, seed)
         read_to_ref_dict_random_one[each_read] = random_ref
         if random_ref not in ref_to_read_dict_random_one:
             ref_to_read_dict_random_one[random_ref] = {each_read}
@@ -1763,40 +1873,31 @@ def run_vxtractor_on_input_16s(input_16s, silva_ref_seq, get_16s_domain_wd, num_
         exit()
 
 
-def subsample_paired_reads(seq_in_r1, seq_in_r2, subsample_pct, seq_out_r1, seq_out_r2, num_threads):
+def subsample_command(seq_in, subsample_pct, seq_out, seed=DEFAULT_SEED):
+    """seqtk keeping each read with probability subsample_pct/100.
 
-    # get the number of paired reads
-    input_r1_line_num_file = '%s_line_num.txt' % (seq_out_r1)
-    input_r2_line_num_file = '%s_line_num.txt' % (seq_out_r2)
+    With a fraction seqtk streams through the reads. Given a number of reads
+    instead (as before), it keeps them all in memory (reservoir sampling):
+    25% of a sample of ~750 M pairs is ~190 M reads per mate. The same seed
+    for R1 and R2 draws the same random numbers record by record, so the
+    same pairs are kept. The seed is get_cp_num's -seed (it was 100).
+    """
+    return 'seqtk sample -s%s %s %s > %s' % (seed, seq_in, subsample_pct / 100, seq_out)
 
-    os.system('wc -l %s > %s' % (seq_in_r1, input_r1_line_num_file))
-    os.system('wc -l %s > %s' % (seq_in_r2, input_r2_line_num_file))
-    paired_r1_num = int(int(open(input_r1_line_num_file).readline().strip().split(' ')[0]) / 2)
-    paired_r2_num = int(int(open(input_r2_line_num_file).readline().strip().split(' ')[0]) / 2)
-    if seq_in_r1[-1] in ['Q', 'q']:
-        paired_r1_num = int(int(open(input_r1_line_num_file).readline().strip().split(' ')[0]) / 4)
-        paired_r2_num = int(int(open(input_r2_line_num_file).readline().strip().split(' ')[0]) / 4)
 
-    if paired_r1_num != paired_r2_num:
-        print('Inconsistent number of reads found in r1 and r2, program exited!')
-        exit()
+def subsample_paired_reads(seq_in_r1, seq_in_r2, subsample_pct, seq_out_r1, seq_out_r2, num_threads, seed=DEFAULT_SEED):
 
-    # remove tmp files
-    os.remove(input_r1_line_num_file)
-    os.remove(input_r2_line_num_file)
+    commands = [subsample_command(seq_in_r1, subsample_pct, seq_out_r1, seed),
+                subsample_command(seq_in_r2, subsample_pct, seq_out_r2, seed)]
 
-    # get the number of reads paired to subset
-    to_extract_reads_num = round(paired_r1_num*subsample_pct/100)
-
-    # remember to use the same random seed to keep pairing
-    subsample_r1_cmd = 'seqtk sample -s100 %s %s > %s' % (seq_in_r1, to_extract_reads_num, seq_out_r1)
-    subsample_r2_cmd = 'seqtk sample -s100 %s %s > %s' % (seq_in_r2, to_extract_reads_num, seq_out_r2)
-
-    # subsample with multiprocessing
-    pool = mp.Pool(processes=num_threads)
-    pool.map(os.system, [subsample_r1_cmd, subsample_r2_cmd])
+    # subsample R1 and R2 at the same time
+    pool = mp.Pool(processes=2)
+    statuses = pool.map(os.system, commands)
     pool.close()
     pool.join()
+    for command, status in zip(commands, statuses):
+        if status != 0:
+            sys.exit('Get_cn: subsampling reads failed: %s' % command)
 
 
 def get_16s_copy_num(args):
@@ -1818,6 +1919,7 @@ def get_16s_copy_num(args):
     mismatch_cutoff                     = args['mismatch']
     provided_cp_num_txt                 = args['ref_16s_cp_num']
     both_pair_mapped                    = args['both_pair_mapped']
+    random_seed                         = args.get('seed', DEFAULT_SEED)
     ignore_ends_len_16s                 = args['ignore_ends_len_16s']
     pos_pct_to_ignore_lowest            = args['ignore_lowest_pct']
     pos_pct_to_ignore_highest           = args['ignore_highest_pct']
@@ -1961,11 +2063,8 @@ def get_16s_copy_num(args):
     get_16s_domain_folder                           = '%s/%s_get_16s_domain'                        % (pwd_op_folder, op_prefix)
     index_folder                                    = '%s/%s_index'                                 % (pwd_op_folder, op_prefix)
     marker_seq_index                                = '%s/%s'                                       % (index_folder, marker_seq_no_ext)
-    sam_file_reads_to_mag                           = '%s/%s_%s.sam'                                % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext)
-    sam_file_reads_to_mag_filtered                  = '%s/%s_%s_%s_%s.sam'                          % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext, mismatch_cutoff, min_M_len)
-    sam_file_reads_to_mag_filtered_both_mapped      = '%s/%s_%s_%s_%s_both_mapped.sam'              % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext, mismatch_cutoff, min_M_len)
-    sam_file_reads_to_mag_filtered_sorted           = '%s/%s_%s_%s_%s_both_mapped_sorted.sam'       % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext, mismatch_cutoff, min_M_len)
-    sam_file_reads_to_mag_filtered_sorted_depth     = '%s/%s_%s_%s_%s_both_mapped_sorted_depth.txt' % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext, mismatch_cutoff, min_M_len)
+    sam_file_reads_to_mag_filtered_sorted_depth     = '%s/%s_%s_%s_%s_linked_MAGs_depth.txt'        % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext, mismatch_cutoff, min_M_len)
+    mag_depth_sort_tmp                              = '%s/%s_linked_MAGs_sort'                      % (pwd_op_folder, op_prefix)
     mag_gc_bias_op_folder                           = '%s/%s_GC_bias'                               % (pwd_op_folder, op_prefix)
     mag_depth_GC_content_folder                     = '%s/%s_MAG_depth_GC_content'                  % (pwd_op_folder, op_prefix)
     mag_depth_GC_content_file                       = '%s/%s_MAG_depth_GC_content.txt'              % (pwd_op_folder, op_prefix)
@@ -2015,52 +2114,41 @@ def get_16s_copy_num(args):
 
         if reads_subsample_pct_for_mag_cov_gc != 100:
             report_and_log(('Get_cn: subsampling reads for MAG coverage estimation'), pwd_log_file, keep_quiet)
-            subsample_paired_reads(reads_file_r1, reads_file_r2, reads_subsample_pct_for_mag_cov_gc, reads_file_r1_subset, reads_file_r2_subset, num_threads)
+            subsample_paired_reads(reads_file_r1, reads_file_r2, reads_subsample_pct_for_mag_cov_gc, reads_file_r1_subset, reads_file_r2_subset, num_threads, random_seed)
 
-        report_and_log(('Get_cn: mapping reads to combined prefixed MAGs'), pwd_log_file, keep_quiet)
+        report_and_log(('Get_cn: indexing combined prefixed MAGs'), pwd_log_file, keep_quiet)
         bowtie_build_cmd = 'bowtie2-build --quiet --threads %s -f %s %s/%s' % (num_threads, combined_prefixed_mags, index_folder, combined_prefixed_mags_no_ext)
         report_and_log((bowtie_build_cmd), pwd_log_file, True)
-        os.system(bowtie_build_cmd)
+        if os.system(bowtie_build_cmd) != 0:
+            sys.exit('Get_cn: indexing MAGs failed: %s' % bowtie_build_cmd)
 
-        if reads_subsample_pct_for_mag_cov_gc == 100:
-            mapping_cmd_mag = 'bowtie2 -x %s/%s -1 %s -2 %s -S %s -p %s %s --xeq --no-unal --quiet' % (index_folder, combined_prefixed_mags_no_ext, reads_file_r1, reads_file_r2, sam_file_reads_to_mag, num_threads, reads_option)
-        else:
-            mapping_cmd_mag = 'bowtie2 -x %s/%s -1 %s -2 %s -S %s -p %s %s --xeq --no-unal --quiet' % (index_folder, combined_prefixed_mags_no_ext, reads_file_r1_subset, reads_file_r2_subset, sam_file_reads_to_mag, num_threads, reads_option)
-        report_and_log((mapping_cmd_mag), pwd_log_file, True)
-        if os.system(mapping_cmd_mag) != 0:
-            sys.exit('Get_cn: mapping reads to MAGs failed: %s' % mapping_cmd_mag)
+        mag_reads_r1, mag_reads_r2 = reads_file_r1, reads_file_r2
+        if reads_subsample_pct_for_mag_cov_gc != 100:
+            mag_reads_r1, mag_reads_r2 = reads_file_r1_subset, reads_file_r2_subset
+
+        # Reads are mapped to all MAGs (so that each read goes to its best
+        # MAG), but only the depth of MAGs with linked 16S is needed. The
+        # alignments are streamed through the filters (mismatch, both mates)
+        # into samtools sort and depth: no SAM file, and only the alignments
+        # to those MAGs are sorted (instead of SAM files of all alignments,
+        # a dict of all read names and a per-base depth of all MAGs).
+        linked_mags = read_linked_mags(identified_linkage_gnm_level)
+        mapping_cmd_mag = ['bowtie2', '-x', '%s/%s' % (index_folder, combined_prefixed_mags_no_ext),
+                           '-1', mag_reads_r1, '-2', mag_reads_r2, '-p', str(num_threads), reads_option,
+                           '--xeq', '--no-unal', '--quiet']
+        report_and_log(('Get_cn: mapping reads to combined prefixed MAGs, getting depth of the %s MAGs with linked 16S' % len(linked_mags)), pwd_log_file, keep_quiet)
+        report_and_log(('%s | filter (mismatch <= %s%%, aligned >= %sbp, both mates) | samtools sort | samtools depth -a > %s'
+                        % (' '.join(mapping_cmd_mag), mismatch_cutoff, min_M_len, sam_file_reads_to_mag_filtered_sorted_depth)), pwd_log_file, True)
+        mag_depth_counts = stream_mag_depth(mapping_cmd_mag, sam_file_reads_to_mag_filtered_sorted_depth, min_M_len,
+                                            mismatch_cutoff, mate_separator, linked_mags, gnm_to_ctg_connector,
+                                            mag_depth_sort_tmp, num_threads)
+        report_and_log(('Get_cn: %(alignments)s alignments, %(pairs)s read pairs, %(pairs_kept)s pairs kept, '
+                        '%(written)s alignments to MAGs with linked 16S' % mag_depth_counts), pwd_log_file, keep_quiet)
 
         # remove reads subsets
         if reads_subsample_pct_for_mag_cov_gc != 100:
             os.remove(reads_file_r1_subset)
             os.remove(reads_file_r2_subset)
-
-        # filter sam file
-        report_and_log(('Get_cn: removing high mismatch alignments'), pwd_log_file, keep_quiet)
-        remove_high_mismatch(sam_file_reads_to_mag, min_M_len, mismatch_cutoff, sam_file_reads_to_mag_filtered)
-        os.remove(sam_file_reads_to_mag)
-
-        #keep_only_both_mapped_reads
-        report_and_log(('Get_cn: removing singletons'), pwd_log_file, keep_quiet)
-        keep_only_both_mapped_reads(sam_file_reads_to_mag_filtered, sam_file_reads_to_mag_filtered_both_mapped,
-                                    mate_separator)
-        os.remove(sam_file_reads_to_mag_filtered)
-
-        # sort filtered_sam
-        report_and_log(('Get_cn: sorting filtered sam file'), pwd_log_file, keep_quiet)
-        #sort_cmd_mag = 'samtools sort -O sam --threads %s -o %s %s' % (num_threads, sam_file_reads_to_mag_filtered_sorted, sam_file_reads_to_mag)
-        sort_cmd_mag = 'samtools sort -O sam --threads %s -o %s %s' % (num_threads, sam_file_reads_to_mag_filtered_sorted, sam_file_reads_to_mag_filtered_both_mapped)
-        report_and_log((sort_cmd_mag), pwd_log_file, True)
-        os.system(sort_cmd_mag)
-        #os.remove(sam_file_reads_to_mag)
-        os.remove(sam_file_reads_to_mag_filtered_both_mapped)
-
-        # get depth file
-        report_and_log(('Get_cn: getting depth with samtools'), pwd_log_file, keep_quiet)
-        get_depth_cmd_mag = 'samtools depth -a %s > %s' % (sam_file_reads_to_mag_filtered_sorted, sam_file_reads_to_mag_filtered_sorted_depth)
-        report_and_log((get_depth_cmd_mag), pwd_log_file, True)
-        os.system(get_depth_cmd_mag)
-        #os.remove(sam_file_reads_to_mag_filtered_sorted)
 
     ############################################ read in 16S sequences into dict ###########################################
 
@@ -2185,9 +2273,8 @@ def get_16s_copy_num(args):
         os.mkdir(mag_gc_bias_op_folder)
         os.mkdir(mag_depth_GC_content_folder)
 
-        # The depth of every position of every MAG (samtools depth -a: one
-        # line per base, ~35 GB for 1.1 Gbp of MAGs) is far too much to hold
-        # in memory, and only the MAGs with a linked 16S are used.
+        # Only the MAGs with a linked 16S are used (and, unless the depth
+        # file was made elsewhere, the only ones in it).
         report_and_log(('Get_cn: reading in depth file (MAGs with linked 16S only)'), pwd_log_file, keep_quiet)
         seq_pos_depth_dict_gnm_ctg = read_mag_depth(sam_file_reads_to_mag_filtered_sorted_depth,
                                                     set(gnm_to_linked_16s_dict), gnm_to_ctg_connector,
@@ -2230,12 +2317,9 @@ def get_16s_copy_num(args):
         os.system('cat %s/*.txt > %s' % (mag_depth_GC_content_folder, mag_depth_GC_content_file))
         os.system('rm -r %s' % mag_depth_GC_content_folder)
 
-        # The per-base depth and the reads-to-MAGs SAM are large and not
-        # used again.
-        if not args.get('tmp', False):
-            for intermediate in (sam_file_reads_to_mag_filtered_sorted_depth, sam_file_reads_to_mag_filtered_sorted):
-                if os.path.isfile(intermediate):
-                    os.remove(intermediate)
+        # The per-base depth is not used again.
+        if not args.get('tmp', False) and os.path.isfile(sam_file_reads_to_mag_filtered_sorted_depth):
+            os.remove(sam_file_reads_to_mag_filtered_sorted_depth)
     else:
         mag_depth_GC_content_file = mag_depth_gc_txt
         mag_gc_bias_op_folder = mag_gc_bias_folder
@@ -2331,12 +2415,12 @@ def get_16s_copy_num(args):
     report_and_log(('Get_cn: filtering sam file for all 16S'), pwd_log_file, keep_quiet)
     filter_sam_file(splitted_sam_mp_file_set_all, min_insert_size_16s, both_pair_mapped, keep_uniq,
                     all_16s_sam_file_sorted, all_16s_sam_file_filtered, all_16s_sam_file_filtered_random,
-                    mate_separator)
+                    mate_separator, random_seed)
 
     report_and_log(('Get_cn: filtering sam file for linked 16S'), pwd_log_file, keep_quiet)
     filter_sam_file(splitted_sam_mp_file_set_linked, min_insert_size_16s, both_pair_mapped, keep_uniq,
                     all_16s_sam_file_sorted, linked_16s_sam_file_filtered, linked_16s_sam_file_filtered_random,
-                    mate_separator)
+                    mate_separator, random_seed)
 
     # sort sam file
     report_and_log(('Get_cn: sorting filtered sam file by contig id'), pwd_log_file, keep_quiet)
@@ -2527,6 +2611,7 @@ if __name__ == '__main__':
     get_16s_copy_num_parser.add_argument('-ignore_lowest_pct',      required=False, metavar='', type=float,     default=25,             help='pos_pct_to_ignore_lowest')
     get_16s_copy_num_parser.add_argument('-ignore_highest_pct',     required=False, metavar='', type=float,     default=25,             help='pos_pct_to_ignore_highest')
     get_16s_copy_num_parser.add_argument('-both_pair_mapped',       required=False, action='store_true',                                help='both_pair_mapped')
+    get_16s_copy_num_parser.add_argument('-seed',                   required=False, metavar='', type=int,       default=DEFAULT_SEED,   help='random seed for subsampling reads (-subsample_pct) and for assigning reads that map to several 16S to one of them, default: 42')
     get_16s_copy_num_parser.add_argument('-mag_cov_gc',             required=False,                             default=None,           help='mag_depth_gc txt file')
     get_16s_copy_num_parser.add_argument('-mag_gc_bias',            required=False,                             default=None,           help='mag_gc_bias folder')
     get_16s_copy_num_parser.add_argument('-sam_16s_sorted_by_read', required=False,                             default=None,           help='Name-sorted paired-end SAM; mate identity must be encoded in FLAG 0x40/0x80')

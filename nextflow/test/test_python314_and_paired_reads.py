@@ -3,6 +3,7 @@ import io
 import importlib
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -717,6 +718,186 @@ class MateNamingTests(unittest.TestCase):
                     self.assertEqual(merged, whole)
 
 
+class CopyNumberSubsamplingTests(unittest.TestCase):
+    """get_cp_num subsamples reads for MAG coverage by fraction: given a
+    count, seqtk holds every sampled read in memory (~190 M reads per mate
+    for 25% of a full sample)."""
+
+    def test_command_uses_a_fraction(self):
+        get_cp_num = importlib.import_module("MarkerMAG.get_cp_num")
+        self.assertEqual(get_cp_num.subsample_command("in.fq", 25, "out.fq"),
+                         "seqtk sample -s42 in.fq 0.25 > out.fq")
+        self.assertEqual(get_cp_num.subsample_command("in.fq", 25, "out.fq", 7),
+                         "seqtk sample -s7 in.fq 0.25 > out.fq")
+
+    @unittest.skipUnless(__import__("shutil").which("seqtk"), "seqtk not installed")
+    def test_mates_stay_paired(self):
+        get_cp_num = importlib.import_module("MarkerMAG.get_cp_num")
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            for mate in (1, 2):
+                write_fastq(directory / f"R{mate}.fq", [f"Heavy_{n}.{mate}" for n in range(2000)])
+            get_cp_num.subsample_paired_reads(
+                str(directory / "R1.fq"), str(directory / "R2.fq"), 25,
+                str(directory / "R1_subset.fa"), str(directory / "R2_subset.fa"), 16)
+            kept = [[r.id.rsplit(".", 1)[0] for r in SeqIO.parse(str(directory / f"R{mate}_subset.fa"), "fastq")]
+                    for mate in (1, 2)]
+            self.assertEqual(kept[0], kept[1])
+            self.assertTrue(400 < len(kept[0]) < 600, len(kept[0]))
+
+
+def sam_record(name, flag, contig, pos, cigar):
+    return "\t".join([name, str(flag), contig, str(pos), "42", cigar, "=", "1", "0", "*", "*"]) + "\n"
+
+
+# Reads mapped to MAGs, mates next to each other as bowtie2 writes them;
+# MAGs 164 (linked) and 9 (not linked).
+MAG_SAM = (
+    "@HD\tVN:1.0\tSO:unsorted\n"
+    "@SQ\tSN:164___C___c1\tLN:1000\n"
+    "@SQ\tSN:164___C___c2\tLN:500\n"
+    "@SQ\tSN:9___C___c3\tLN:1000\n"
+    "@PG\tID:bowtie2\tPN:bowtie2\n"
+    # kept
+    + sam_record("p1.1", 99, "164___C___c1", 100, "150=")
+    + sam_record("p1.2", 147, "164___C___c1", 300, "150=")
+    # mate 2 has 10 mismatches (6.7% > 2%): pair dropped
+    + sam_record("p2.1", 99, "164___C___c1", 120, "150=")
+    + sam_record("p2.2", 147, "164___C___c1", 320, "70=10X70=")
+    # both on the unlinked MAG: kept as a pair, not written
+    + sam_record("p3.1", 99, "9___C___c3", 100, "150=")
+    + sam_record("p3.2", 147, "9___C___c3", 300, "150=")
+    # mates on different MAGs: pair kept, only the linked MAG's mate written
+    + sam_record("p4.1", 97, "164___C___c2", 50, "150=")
+    + sam_record("p4.2", 145, "9___C___c3", 500, "150=")
+    # mate 1 aligned over 20 bp only (< 45): pair dropped
+    + sam_record("p5.1", 99, "164___C___c1", 10, "130S20=")
+    + sam_record("p5.2", 147, "164___C___c1", 300, "150=")
+    # mate 1 clipped inside the contig: pair dropped
+    + sam_record("p6.1", 99, "164___C___c1", 200, "10S140=")
+    + sam_record("p6.2", 147, "164___C___c1", 400, "150=")
+    # mate 1 clipped at the contig start: kept
+    + sam_record("p7.1", 99, "164___C___c1", 1, "10S140=")
+    + sam_record("p7.2", 147, "164___C___c1", 400, "150=")
+    # mate 2 clipped at the contig end: kept
+    + sam_record("p8.1", 99, "164___C___c2", 200, "150=")
+    + sam_record("p8.2", 147, "164___C___c2", 361, "140=10S")
+)
+
+
+class StreamMagDepthTests(unittest.TestCase):
+    """get_cp_num streams the reads-to-MAG alignments (filters, then samtools
+    sort and depth for the MAGs with linked 16S) instead of writing SAM files
+    and holding every read name: the same depths, far less memory and disk."""
+
+    def setUp(self):
+        self.cn = importlib.import_module("MarkerMAG.get_cp_num")
+        self.directory = Path(tempfile.mkdtemp())
+        self.sam = self.directory / "reads_to_mags.sam"
+        self.sam.write_text(MAG_SAM)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.directory)
+
+    def file_path(self):
+        """get_cp_num's former steps: remove_high_mismatch, then
+        keep_only_both_mapped_reads; alignments of linked MAGs only."""
+        filtered, both = self.directory / "filtered.sam", self.directory / "both.sam"
+        self.cn.remove_high_mismatch(str(self.sam), 45, 2, str(filtered))
+        self.cn.keep_only_both_mapped_reads(str(filtered), str(both), ".")
+        return both
+
+    def test_filter_matches_the_file_path(self):
+        out = io.StringIO()
+        counts = self.cn.filter_mag_alignments(io.StringIO(MAG_SAM), out, 45, 2, ".", {"164"}, "___C___")
+        expected = [line for line in self.file_path().read_text().splitlines(keepends=True)
+                    if line.startswith("@") or line.split("\t")[2].startswith("164___C___")]
+        self.assertEqual(out.getvalue().splitlines(keepends=True), expected)
+        names = [line.split("\t")[0] for line in out.getvalue().splitlines() if not line.startswith("@")]
+        self.assertEqual(names, ["p1.1", "p1.2", "p4.1", "p7.1", "p7.2", "p8.1", "p8.2"])
+        self.assertEqual(counts, {"alignments": 16, "pairs": 8, "pairs_kept": 5, "written": 7})
+
+    def test_linked_mags_from_the_linkages(self):
+        linkages = self.directory / "linkages.txt"
+        linkages.write_text("MarkerGene\tGenomicSeq\tLinkage\tRound\n16S_a\t164\t84\tRd1\n16S_b\t164\t9\tRd1\n16S_c\t821\t12\tRd2\n")
+        self.assertEqual(self.cn.read_linked_mags(str(linkages)), {"164", "821"})
+
+    def fake_bowtie2(self, body):
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "fake_bowtie2"
+        fake.write_text("#!/bin/sh\n" + body)
+        fake.chmod(0o755)
+        return [str(fake)]
+
+    def samtools_env(self):
+        # samtools from the test's environment
+        return mock.patch.dict(os.environ, {"PATH": os.pathsep.join(
+            [os.path.dirname(sys.executable), os.environ["PATH"]])})
+
+    def test_stream_gives_samtools_depth_of_the_file_path(self):
+        with self.samtools_env():
+            if not __import__("shutil").which("samtools"):
+                self.skipTest("samtools not installed")
+            depth = self.directory / "stream_depth.txt"
+            counts = self.cn.stream_mag_depth(self.fake_bowtie2('cat "%s"\n' % self.sam), str(depth),
+                                              45, 2, ".", {"164"}, "___C___", str(self.directory / "sort"), 2)
+            sorted_sam = self.directory / "sorted.sam"
+            subprocess.run(["samtools", "sort", "-O", "sam", "-o", str(sorted_sam), str(self.file_path())], check=True)
+            all_depth = subprocess.run(["samtools", "depth", "-a", str(sorted_sam)], check=True,
+                                       capture_output=True, text=True).stdout
+        expected = [line for line in all_depth.splitlines(keepends=True) if line.startswith("164___C___")]
+        self.assertEqual(depth.read_text().splitlines(keepends=True), expected)
+        self.assertEqual(len(expected), 1500)  # both contigs of MAG 164, every position
+        self.assertEqual(counts["written"], 7)
+
+    def test_stream_failure_stops_the_run(self):
+        with self.samtools_env():
+            if not __import__("shutil").which("samtools"):
+                self.skipTest("samtools not installed")
+            with self.assertRaises(SystemExit) as stop:
+                self.cn.stream_mag_depth(self.fake_bowtie2("echo index missing >&2; exit 1\n"),
+                                         str(self.directory / "depth.txt"), 45, 2, ".", {"164"},
+                                         "___C___", str(self.directory / "sort"), 2)
+        self.assertIn("bowtie2 (exit status 1)", str(stop.exception))
+
+
+class SeededReadAssignmentTests(unittest.TestCase):
+    """get_cp_num gives each read that maps to several 16S to one of them at
+    random. Unseeded, and from a set (whose order changes with each Python
+    process), copy numbers changed between runs (Heavy MAG 164: 1.96 or 8.9)."""
+
+    REFS = {"Heavy_subsample_100_274", "Heavy_subsample_100_806", "Heavy_subsample_50_110", "Heavy_subsample_100_897"}
+
+    def setUp(self):
+        self.cn = importlib.import_module("MarkerMAG.get_cp_num")
+
+    def test_same_read_same_seed_same_choice_whatever_the_order(self):
+        for read in ("Heavy_1.1", "Heavy_2.2", "r3"):
+            choices = {self.cn.pick_one_ref(read, refs, 42)
+                       for refs in (self.REFS, sorted(self.REFS), sorted(self.REFS, reverse=True))}
+            self.assertEqual(len(choices), 1)
+            self.assertIn(choices.pop(), self.REFS)
+
+    def test_same_choices_in_separate_processes(self):
+        # A new process hashes strings differently (set order changes).
+        code = ("from MarkerMAG.get_cp_num import pick_one_ref; "
+                "refs = set(%r); print([pick_one_ref('Heavy_%%d.1' %% n, refs, 42) for n in range(200)])" % sorted(self.REFS))
+        outputs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                                  cwd=str(REPOSITORY), env={**os.environ, "PYTHONHASHSEED": str(hash_seed)}).stdout
+                   for hash_seed in (0, 1, 12345)}
+        self.assertEqual(len(outputs), 1)
+
+    def test_seed_changes_the_choices_and_every_16s_is_used(self):
+        reads = ["Heavy_%d.1" % n for n in range(400)]
+        with_42 = [self.cn.pick_one_ref(r, self.REFS, 42) for r in reads]
+        with_7 = [self.cn.pick_one_ref(r, self.REFS, 7) for r in reads]
+        self.assertNotEqual(with_42, with_7)
+        self.assertEqual(set(with_42), self.REFS)
+        self.assertEqual(self.cn.pick_one_ref("r", {"only_one"}, 42), "only_one")
+
+
 class ReadFormatTests(unittest.TestCase):
     """The copy-number step ran bowtie2 -f on FASTQ reads (link passed the
     original reads, and the seqtk subset of a FASTQ is FASTQ even when named
@@ -748,13 +929,14 @@ class ReadFormatTests(unittest.TestCase):
 
     def test_copy_number_maps_reads_in_their_own_format(self):
         get_cp_num = (REPOSITORY / "MarkerMAG" / "get_cp_num.py").read_text()
+        # reads to 16S: a command string; reads to MAGs: a list (streamed)
         bowtie2_on_reads = [line for line in get_cp_num.splitlines()
                             if "'bowtie2 -x" in line and "-1 %s -2 %s" in line]
-        self.assertEqual(len(bowtie2_on_reads), 3)
-        for line in bowtie2_on_reads:
-            self.assertNotIn(" -f ", line)
-            self.assertIn("reads_option", line)
-        self.assertIn("mapping reads to MAGs failed", get_cp_num)
+        self.assertEqual(len(bowtie2_on_reads), 1)
+        self.assertNotIn(" -f ", bowtie2_on_reads[0])
+        self.assertIn("reads_option", bowtie2_on_reads[0])
+        self.assertIn("'-p', str(num_threads), reads_option", get_cp_num)
+        self.assertIn("getting MAG depth failed", get_cp_num)
         self.assertIn("mapping reads to 16S failed", get_cp_num)
 
     def test_copy_number_reads_depth_of_linked_mags_only(self):

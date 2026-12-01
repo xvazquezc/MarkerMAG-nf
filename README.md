@@ -321,6 +321,11 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
   16S and the reads-to-16S alignment that linking used and with link's
   settings, so the results are those of `MarkerMAG link`. A failure here
   keeps the linking results.
+  MAG coverage and GC bias use all reads by default (`--subsample_pct 100`;
+  MarkerMAG's own default is 25): the reads-to-MAG alignments are streamed
+  through the filters into `samtools sort` and `samtools depth` for the MAGs
+  with linked 16S, so no alignment file is written and memory stays at a
+  few GB.
 
 The top-level `linkages_summary.tsv` maps each sample to its persistent
 genome-level linkage table.

@@ -4561,6 +4561,7 @@ if __name__ == '__main__':
     link_16s_parser_get_cn.add_argument('-ignore_lowest_pct',   required=False, metavar='', type=float, default=45,     help='pos_pct_to_ignore_lowest')
     link_16s_parser_get_cn.add_argument('-ignore_highest_pct',  required=False, metavar='', type=float, default=5,      help='pos_pct_to_ignore_highest')
     link_16s_parser_get_cn.add_argument('-both_pair_mapped',    required=False, action='store_true',                    help='both_pair_mapped')
+    link_16s_parser_get_cn.add_argument('-seed',                required=False, metavar='', type=int,   default=42,     help='random seed for subsampling reads (-subsample_pct) and for assigning reads that map to several 16S to one of them, (default: %(default)s)')
 
     # Program settings
     link_16s_parser_program.add_argument('-t',               required=False, metavar='', type=int,   default=1,              help='Number of threads, (default: %(default)s)')

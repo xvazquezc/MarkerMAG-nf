@@ -86,11 +86,12 @@ def help_message() {
 
     ── Copy number estimation ────────────────────────────────────────────────────
       --skip_cp_num    Skip copy number estimation (GET_CP_NUM)          [default: ${params.skip_cp_num}]
-      --subsample_pct  % of reads used for MAG coverage estimation       [default: ${params.subsample_pct}]
+      --subsample_pct  % of reads used for MAG coverage and GC bias      [default: ${params.subsample_pct}]
                        (tool default: 25)
       --ignore_lowest_pct   % of lowest 16S depths left out              [default: ${params.ignore_lowest_pct}]
       --ignore_highest_pct  % of highest 16S depths left out             [default: ${params.ignore_highest_pct}]
                        (tool defaults: 25 and 25)
+      --cp_num_seed    Random seed: reads on several 16S assigned to one  [default: ${params.cp_num_seed}]
 
 
     ── Resource ceilings ─────────────────────────────────────────────────────────
@@ -128,6 +129,9 @@ def validate_params() {
         } catch ( IllegalArgumentException e ) {
             error "ERROR: ${e.message}"
         }
+    }
+    if ( !(params.cp_num_seed.toString().trim() ==~ /\d+/) ) {
+        error "ERROR: --cp_num_seed must be a whole number >= 0, not '${params.cp_num_seed}'"
     }
     if ( !(params.matam_min_overlap_edge.toString().trim() ==~ /\d+/) ) {
         error "ERROR: --matam_min_overlap_edge must be a whole number >= 0, " +
