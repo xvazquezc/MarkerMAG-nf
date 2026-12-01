@@ -38,6 +38,7 @@ process GET_CP_NUM {
         -subsample_pct      ${params.subsample_pct}      \\
         -ignore_lowest_pct  ${params.ignore_lowest_pct}  \\
         -ignore_highest_pct ${params.ignore_highest_pct} \\
-        -seed               ${params.cp_num_seed}
+        -seed               ${params.cp_num_seed} \\
+        ${params.tmp_dir ? "-tmp_dir \"${params.tmp_dir}\"" : ''}
     """
 }

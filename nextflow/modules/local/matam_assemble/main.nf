@@ -37,6 +37,7 @@ process MATAM_ASSEMBLE {
         --cpu       ${task.cpus}                     \\
         --mem_mb    ${params.matam_mem_mb}            \\
         --matam     '${params.matam_executable}' \
-        ${alignments ? "--sam ${alignments}" : ''}
+        ${alignments ? "--sam ${alignments}" : ''} \
+        ${params.tmp_dir ? "--tmp_dir \"${params.tmp_dir}\"" : ''}
     """
 }

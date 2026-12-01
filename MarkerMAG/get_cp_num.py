@@ -35,6 +35,7 @@ import matplotlib as mpl
 mpl.use('Agg')
 import matplotlib.pyplot as plt
 from MarkerMAG.barrnap_utils import barrnap_worker
+from MarkerMAG.tmp_utils import remove_if_empty, sort_tmp_prefix, working_tmp_dir
 from MarkerMAG.read_pairing import (
     LEGACY_MATE_SEPARATOR,
     bowtie2_reads_option,
@@ -1982,6 +1983,10 @@ def get_16s_copy_num(args):
     else:
         force_create_folder(pwd_op_folder)
 
+    # Large working files (read subsets, samtools sort's temporary files):
+    # -tmp_dir, default pwd_op_folder/tmp
+    tmp_dir = working_tmp_dir(args.get('tmp_dir'), pwd_op_folder)
+
     ############################################## prefix and combine MAGs #############################################
 
     if (combined_prefixed_mags is None) or (combined_prefixed_mags_gff is None):
@@ -2058,13 +2063,13 @@ def get_16s_copy_num(args):
     file_path_mag, combined_prefixed_mags_no_ext, ext_mag = sep_path_basename_ext(combined_prefixed_mags)
     marker_seq_path, marker_seq_no_ext, marker_seq_ext = sep_path_basename_ext(marker_seq_file)
 
-    reads_file_r1_subset                            = '%s/%s_R1_subset.fa'                          % (pwd_op_folder, op_prefix)
-    reads_file_r2_subset                            = '%s/%s_R2_subset.fa'                          % (pwd_op_folder, op_prefix)
+    reads_file_r1_subset                            = '%s/%s_R1_subset.fa'                          % (tmp_dir, op_prefix)
+    reads_file_r2_subset                            = '%s/%s_R2_subset.fa'                          % (tmp_dir, op_prefix)
     get_16s_domain_folder                           = '%s/%s_get_16s_domain'                        % (pwd_op_folder, op_prefix)
     index_folder                                    = '%s/%s_index'                                 % (pwd_op_folder, op_prefix)
     marker_seq_index                                = '%s/%s'                                       % (index_folder, marker_seq_no_ext)
     sam_file_reads_to_mag_filtered_sorted_depth     = '%s/%s_%s_%s_%s_linked_MAGs_depth.txt'        % (pwd_op_folder, op_prefix, combined_prefixed_mags_no_ext, mismatch_cutoff, min_M_len)
-    mag_depth_sort_tmp                              = '%s/%s_linked_MAGs_sort'                      % (pwd_op_folder, op_prefix)
+    mag_depth_sort_tmp                              = '%s/%s_linked_MAGs_sort'                      % (tmp_dir, op_prefix)
     mag_gc_bias_op_folder                           = '%s/%s_GC_bias'                               % (pwd_op_folder, op_prefix)
     mag_depth_GC_content_folder                     = '%s/%s_MAG_depth_GC_content'                  % (pwd_op_folder, op_prefix)
     mag_depth_GC_content_file                       = '%s/%s_MAG_depth_GC_content.txt'              % (pwd_op_folder, op_prefix)
@@ -2349,7 +2354,7 @@ def get_16s_copy_num(args):
             print(all_16s_sam_file)
             exit()
 
-        sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -o %s %s' % (num_threads, all_16s_sam_file_sorted, all_16s_sam_file)
+        sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, all_16s_sam_file_sorted), all_16s_sam_file_sorted, all_16s_sam_file)
         report_and_log(('Get_cn: sorting sam file by read id'), pwd_log_file, keep_quiet)
         report_and_log((sort_by_read_cmd), pwd_log_file, True)
         os.system(sort_by_read_cmd)
@@ -2425,12 +2430,12 @@ def get_16s_copy_num(args):
     # sort sam file
     report_and_log(('Get_cn: sorting filtered sam file by contig id'), pwd_log_file, keep_quiet)
 
-    sort_by_ctg_cmd        = 'samtools sort -O sam --threads %s -o %s %s' % (num_threads, all_16s_sam_file_filtered_random_sorted, all_16s_sam_file_filtered_random)
+    sort_by_ctg_cmd        = 'samtools sort -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, all_16s_sam_file_filtered_random_sorted), all_16s_sam_file_filtered_random_sorted, all_16s_sam_file_filtered_random)
     report_and_log((sort_by_ctg_cmd), pwd_log_file, True)
     os.system(sort_by_ctg_cmd)
     os.remove(all_16s_sam_file_filtered_random)
 
-    sort_by_ctg_cmd_linked = 'samtools sort -O sam --threads %s -o %s %s' % (num_threads, linked_16s_sam_file_filtered_random_sorted, linked_16s_sam_file_filtered_random)
+    sort_by_ctg_cmd_linked = 'samtools sort -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, linked_16s_sam_file_filtered_random_sorted), linked_16s_sam_file_filtered_random_sorted, linked_16s_sam_file_filtered_random)
     report_and_log((sort_by_ctg_cmd_linked), pwd_log_file, True)
     os.system(sort_by_ctg_cmd_linked)
     os.remove(linked_16s_sam_file_filtered_random)
@@ -2584,6 +2589,8 @@ def get_16s_copy_num(args):
     # os.system('rm -r %s' % linked_16s_sam_mp_folder)
     # os.system('rm -r %s' % all_16s_sam_mp_folder)
 
+    if not args.get('tmp_dir'):
+        remove_if_empty(tmp_dir)
     report_and_log(('Get_cn: Done!'), pwd_log_file, keep_quiet)
 
 
@@ -2611,6 +2618,7 @@ if __name__ == '__main__':
     get_16s_copy_num_parser.add_argument('-ignore_lowest_pct',      required=False, metavar='', type=float,     default=25,             help='pos_pct_to_ignore_lowest')
     get_16s_copy_num_parser.add_argument('-ignore_highest_pct',     required=False, metavar='', type=float,     default=25,             help='pos_pct_to_ignore_highest')
     get_16s_copy_num_parser.add_argument('-both_pair_mapped',       required=False, action='store_true',                                help='both_pair_mapped')
+    get_16s_copy_num_parser.add_argument('-tmp_dir',                required=False, metavar='',                 default=None,           help='folder for large working files (e.g. node-local disk), default: tmp in the output folder')
     get_16s_copy_num_parser.add_argument('-seed',                   required=False, metavar='', type=int,       default=DEFAULT_SEED,   help='random seed for subsampling reads (-subsample_pct) and for assigning reads that map to several 16S to one of them, default: 42')
     get_16s_copy_num_parser.add_argument('-mag_cov_gc',             required=False,                             default=None,           help='mag_depth_gc txt file')
     get_16s_copy_num_parser.add_argument('-mag_gc_bias',            required=False,                             default=None,           help='mag_gc_bias folder')

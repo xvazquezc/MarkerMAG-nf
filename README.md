@@ -309,6 +309,26 @@ repository root:
 
     docker build -f nextflow/Dockerfile -t markermag:latest .
 
+### Large working files
+
+`--tmp_dir` gives every tool one folder for its large working files: MATAM's
+overlap graph and per-component assemblies (about half a million files for a
+large sample), MarkerMAG link's FASTA copies of the reads (about the size of
+the reads) and `samtools sort`'s temporary files. Unset, each tool uses `tmp`
+in its task's working directory. On a cluster whose shared filesystem has a
+file-count quota, point it to node-local disk and request that disk for the
+jobs, e.g. on NCI Gadi:
+
+    params.tmp_dir = '$PBS_JOBFS'
+    process {
+        withName: '.*MATAM_ASSEMBLE' { clusterOptions = '-l jobfs=200GB' }
+        withName: '.*LINK_16S'       { clusterOptions = '-l jobfs=400GB' }
+        withName: '.*GET_CP_NUM'     { clusterOptions = '-l jobfs=100GB' }
+    }
+
+`$PBS_JOBFS` is quoted so that each job expands it. MATAM_FILTER needs no
+such folder (SortMeRNA 7 keeps about 20 MB on disk).
+
 ### Nextflow outputs
 
 Per-sample outputs are written beneath `--outdir/<sample>/`:

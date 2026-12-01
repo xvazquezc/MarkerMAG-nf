@@ -120,6 +120,10 @@ def main():
                         help='Maximum memory for MATAM (MB)')
     parser.add_argument('--matam',     default='matam_assembly.py',
                         help='Path to matam_assembly.py (default: matam_assembly.py)')
+    parser.add_argument('--tmp_dir',   default=None,
+                        help="MATAM's --tmp_dir: folder for its large working "
+                             "files (e.g. node-local disk); default: MATAM's, "
+                             "workdir/tmp in its output folder")
     args = parser.parse_args()
 
     pct_tag = int(args.pct) if args.pct == int(args.pct) else args.pct
@@ -173,6 +177,9 @@ def main():
     ]
     if args.sam:
         command += ["--read_alignments", args.sam]
+    if args.tmp_dir:
+        # One MATAM run per folder: a subfolder per depth.
+        command += ["--tmp_dir", os.path.join(args.tmp_dir, f"{matam_wd}_tmp")]
     try:
         subprocess.run(command, check=True)
     except FileNotFoundError:

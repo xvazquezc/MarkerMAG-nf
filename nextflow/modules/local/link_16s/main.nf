@@ -41,6 +41,8 @@ process LINK_16S {
           emit: log
 
     script:
+    // --tmp_dir (e.g. node-local disk): link's large working files, such as
+    // its FASTA copies of the reads (about the size of the reads)
     """
     MarkerMAG link                   \\
         -p       ${meta.id}          \\
@@ -58,6 +60,7 @@ process LINK_16S {
         -aln_pct     ${params.aln_pct}     \\
         -no_polish                   \\
         -no_cluster                  \\
-        -skip_cn
+        -skip_cn                     \\
+        ${params.tmp_dir ? "-tmp_dir \"${params.tmp_dir}\"" : ''}
     """
 }

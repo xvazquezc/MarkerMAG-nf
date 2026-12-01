@@ -353,6 +353,15 @@ class FilterOutputTests(unittest.TestCase):
         output = (directory / "sample_subsample_100_scaffolds.fasta").read_text()
         return commands[0], output, stderr.getvalue()
 
+    def test_tmp_dir_goes_to_matam_one_subfolder_per_depth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            command, _, _ = self.run_assembly(Path(directory), ">1\nACGT\n")
+            self.assertNotIn("--tmp_dir", command)  # MATAM's default
+            (Path(directory) / "with_tmp").mkdir()
+            command, _, _ = self.run_assembly(Path(directory) / "with_tmp", ">1\nACGT\n",
+                                              extra_argv=("--tmp_dir", "/jobfs/123"))
+        self.assertEqual(command[command.index("--tmp_dir") + 1], "/jobfs/123/sample_matam_pct100_wd_tmp")
+
     def test_assembly_runs_matam_up_to_scaffolding_with_prebuilt_indexes_only(self):
         with tempfile.TemporaryDirectory() as directory:
             command, output, _ = self.run_assembly(
@@ -896,6 +905,41 @@ class SeededReadAssignmentTests(unittest.TestCase):
         self.assertNotEqual(with_42, with_7)
         self.assertEqual(set(with_42), self.REFS)
         self.assertEqual(self.cn.pick_one_ref("r", {"only_one"}, 42), "only_one")
+
+
+class TmpDirTests(unittest.TestCase):
+    """link and get_cp_num put their large working files in -tmp_dir (default
+    tmp in their working directory), e.g. node-local disk on a cluster."""
+
+    def setUp(self):
+        self.utils = importlib.import_module("MarkerMAG.tmp_utils")
+
+    def test_default_and_given_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            default = self.utils.working_tmp_dir(None, directory)
+            self.assertEqual(default, os.path.join(os.path.abspath(directory), "tmp"))
+            given = self.utils.working_tmp_dir(os.path.join(directory, "jobfs"), directory)
+            self.assertTrue(os.path.isdir(default) and os.path.isdir(given))
+            self.assertEqual(self.utils.sort_tmp_prefix(given, "/wd/x/reads_sorted.sam"),
+                             os.path.join(given, "reads_sorted.sam.sort_tmp"))
+            Path(given, "left").write_text("x")
+            self.utils.remove_if_empty(default)
+            self.utils.remove_if_empty(given)
+            self.assertFalse(os.path.exists(default))
+            self.assertTrue(os.path.exists(given))   # not empty: kept
+
+    def test_large_files_and_every_sort_use_the_folder(self):
+        for module in ("link_16s.py", "get_cp_num.py"):
+            source = (REPOSITORY / "MarkerMAG" / module).read_text()
+            sorts = [line for line in source.splitlines()
+                     if "'samtools sort" in line and "%" in line]
+            self.assertTrue(sorts, module)
+            for line in sorts:
+                self.assertIn("-T %s", line, module)
+                self.assertIn("sort_tmp_prefix(tmp_dir,", line, module)
+        link = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
+        self.assertIn("reads_file_r1_fasta = '%s/%s.fasta' % (tmp_dir, r1_basename)", link)
+        self.assertIn("arg_for_cn['tmp_dir']                = tmp_dir", link)
 
 
 class ReadFormatTests(unittest.TestCase):

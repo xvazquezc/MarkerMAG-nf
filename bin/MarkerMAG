@@ -115,6 +115,7 @@ if __name__ == '__main__':
         # Program settings
         link_16s_parser_program.add_argument('-t',               required=False, metavar='', type=int,   default=1,              help='Number of threads, (default: %(default)s)')
         link_16s_parser_program.add_argument('-tmp',             required=False, action="store_true",                            help='Keep temporary files')
+        link_16s_parser_program.add_argument('-tmp_dir',         required=False, metavar='', default=None,                       help='Folder for large working files (e.g. node-local disk), default: tmp in the working directory')
         link_16s_parser_program.add_argument('-quiet',           required=False, action="store_true",                            help='Not report progress')
         link_16s_parser_program.add_argument('-force',           required=False, action="store_true",                            help='Force overwrite existing results')
 
@@ -149,6 +150,7 @@ if __name__ == '__main__':
         get_16s_copy_num_parser.add_argument('-ignore_lowest_pct',      required=False, metavar='', type=float, default=25,     help='pos_pct_to_ignore_lowest')
         get_16s_copy_num_parser.add_argument('-ignore_highest_pct',     required=False, metavar='', type=float, default=25,     help='pos_pct_to_ignore_highest')
         get_16s_copy_num_parser.add_argument('-both_pair_mapped',       required=False, action='store_true',                    help='both_pair_mapped')
+        get_16s_copy_num_parser.add_argument('-tmp_dir',                required=False, metavar='', default=None,               help='folder for large working files (e.g. node-local disk), default: tmp in the output folder')
         get_16s_copy_num_parser.add_argument('-seed',                   required=False, metavar='', type=int,   default=42,     help='random seed for subsampling reads (-subsample_pct) and for assigning reads that map to several 16S to one of them, (default: %(default)s)')
         get_16s_copy_num_parser.add_argument('-mag_cov_gc',             required=False, default=None,                           help='mag_depth_gc txt file')
         get_16s_copy_num_parser.add_argument('-mag_gc_bias',            required=False, default=None,                           help='mag_gc_bias folder')

@@ -94,6 +94,10 @@ def help_message() {
       --cp_num_seed    Random seed: reads on several 16S assigned to one  [default: ${params.cp_num_seed}]
 
 
+    ── Large working files ───────────────────────────────────────────────────────
+      --tmp_dir        Folder for every tool's large working files       [default: ${params.tmp_dir ?: 'tmp in each task'}]
+                       (e.g. '\$PBS_JOBFS': node-local disk on PBS clusters)
+
     ── Resource ceilings ─────────────────────────────────────────────────────────
       --max_cpus       Maximum CPUs per process                          [default: ${params.max_cpus}]
       --max_memory     Maximum memory per process                        [default: ${params.max_memory}]

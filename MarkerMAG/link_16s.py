@@ -35,6 +35,7 @@ from Bio.SeqRecord import SeqRecord
 from shutil import which
 from MarkerMAG.MarkerMAG_config import config_dict
 from MarkerMAG.barrnap_utils import barrnap_worker, run_barrnap
+from MarkerMAG.tmp_utils import remove_if_empty, sort_tmp_prefix, working_tmp_dir
 from MarkerMAG.read_pairing import (
     canonical_read_id,
     describe_mate_separator,
@@ -2360,6 +2361,10 @@ def link_16s(args, config_dict):
     step_2_wd       = '%s/%s_rd2_wd' % (working_directory, output_prefix)
     os.mkdir(step_1_wd)
 
+    # Large working files (the FASTA copies of the reads, samtools sort's
+    # temporary files): -tmp_dir, default working_directory/tmp
+    tmp_dir = working_tmp_dir(args.get('tmp_dir'), working_directory)
+
     ############################################## check input reads format (convert fq to fa) ############################################
 
     r1_path, r1_basename, r1_ext = sep_path_basename_ext(reads_file_r1)
@@ -2368,8 +2373,8 @@ def link_16s(args, config_dict):
     reads_file_r1_fasta = reads_file_r1
     reads_file_r2_fasta = reads_file_r2
     if ('q' in r1_ext) and ('q' in r2_ext):
-        reads_file_r1_fasta = '%s/%s.fasta' % (step_1_wd, r1_basename)
-        reads_file_r2_fasta = '%s/%s.fasta' % (step_1_wd, r2_basename)
+        reads_file_r1_fasta = '%s/%s.fasta' % (tmp_dir, r1_basename)
+        reads_file_r2_fasta = '%s/%s.fasta' % (tmp_dir, r2_basename)
 
         num_threads_SeqIO_convert_worker = 1
         if num_threads >= 2:
@@ -2610,7 +2615,7 @@ def link_16s(args, config_dict):
 
         # sort sam file
         report_and_log(('Rd1: sorting %s_input_reads_to_16S.sam' % output_prefix), pwd_log_file, keep_quiet)
-        sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -o %s %s' % (num_threads, input_reads_to_16s_sam_sorted, input_reads_to_16s_sam_bowtie)
+        sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, input_reads_to_16s_sam_sorted), input_reads_to_16s_sam_sorted, input_reads_to_16s_sam_bowtie)
         report_and_log((sort_by_read_cmd), pwd_log_file, True)
         os.system(sort_by_read_cmd)
         os.remove(input_reads_to_16s_sam_bowtie)
@@ -2753,7 +2758,7 @@ def link_16s(args, config_dict):
     os.system(bowtie_cmd_rd1_extracted_to_mag)
 
     # sort sam file first
-    sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -o %s %s' % (num_threads, rd1_extracted_to_gnm_sam_sorted, rd1_extracted_to_gnm_sam)
+    sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, rd1_extracted_to_gnm_sam_sorted), rd1_extracted_to_gnm_sam_sorted, rd1_extracted_to_gnm_sam)
     os.system(sort_by_read_cmd)
 
     ######################################### read mapping results of rd1 extracted mates into mp dict  #########################################
@@ -3442,7 +3447,7 @@ def link_16s(args, config_dict):
 
         # sort sam file first
         report_and_log(('Rd2: sorting mappping results'), pwd_log_file, keep_quiet)
-        sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -o %s %s' % (num_threads, rd1_unlinked_mags_sam_bowtie_sorted, rd1_unlinked_mags_sam_bowtie)
+        sort_by_read_cmd = 'samtools sort -n -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, rd1_unlinked_mags_sam_bowtie_sorted), rd1_unlinked_mags_sam_bowtie_sorted, rd1_unlinked_mags_sam_bowtie)
         os.system(sort_by_read_cmd)
         os.remove(rd1_unlinked_mags_sam_bowtie)
 
@@ -3631,7 +3636,7 @@ def link_16s(args, config_dict):
             os.system(bowtie_cmd_miniassembly)
 
             # sort sam files
-            sort_by_read_cmd_mini_assembly = 'samtools sort -n -O sam --threads %s -o %s %s' % (num_threads, sam_file_mini_assembly_reformatted_sorted, sam_file_mini_assembly)
+            sort_by_read_cmd_mini_assembly = 'samtools sort -n -O sam --threads %s -T %s -o %s %s' % (num_threads, sort_tmp_prefix(tmp_dir, sam_file_mini_assembly_reformatted_sorted), sam_file_mini_assembly_reformatted_sorted, sam_file_mini_assembly)
             report_and_log((sort_by_read_cmd_mini_assembly), pwd_log_file, True)
             os.system(sort_by_read_cmd_mini_assembly)
             if keep_tmp is False:
@@ -4454,6 +4459,7 @@ def link_16s(args, config_dict):
         # args['r1']/['r2'], which may be FASTQ.
         arg_for_cn['r1']                     = reads_file_r1_fasta
         arg_for_cn['r2']                     = reads_file_r2_fasta
+        arg_for_cn['tmp_dir']                = tmp_dir
         arg_for_cn['cp_mags']                = combined_input_gnms
         arg_for_cn['cp_mag_gff']             = combined_barrnap_gff
         arg_for_cn['linkages']               = combined_linkage_file_by_gnm
@@ -4491,6 +4497,8 @@ def link_16s(args, config_dict):
         for reads_copy, reads_input in ((reads_file_r1_fasta, reads_file_r1), (reads_file_r2_fasta, reads_file_r2)):
             if reads_copy != reads_input and os.path.isfile(reads_copy):
                 os.remove(reads_copy)
+    if not args.get('tmp_dir'):
+        remove_if_empty(tmp_dir)
 
     # Final report
     report_and_log(('All done!'), pwd_log_file, keep_quiet)
@@ -4566,6 +4574,7 @@ if __name__ == '__main__':
     # Program settings
     link_16s_parser_program.add_argument('-t',               required=False, metavar='', type=int,   default=1,              help='Number of threads, (default: %(default)s)')
     link_16s_parser_program.add_argument('-tmp',             required=False, action="store_true",                            help='Keep temporary files')
+    link_16s_parser_program.add_argument('-tmp_dir',         required=False, metavar='', default=None,                       help='Folder for large working files (e.g. node-local disk), default: tmp in the working directory')
     link_16s_parser_program.add_argument('-quiet',           required=False, action="store_true",                            help='Not report progress')
     link_16s_parser_program.add_argument('-force',           required=False, action="store_true",                            help='Force overwrite existing results')
 
