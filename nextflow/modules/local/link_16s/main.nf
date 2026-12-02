@@ -34,6 +34,9 @@ process LINK_16S {
     // The 16S of at least --min_16s_len bp that linking used.
     tuple val(meta), path("${meta.id}_MarkerMAG_wd/*_unpolished_min${params.min_16s_len}bp.fasta"),
           emit: qc_16s
+    // All the 16S before the length filter.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/*_all.fasta"),
+          optional: true, emit: all_16s
     // Reads mapped to those 16S, sorted by read name.
     tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd1_wd/${meta.id}_input_reads_to_16S_sorted.sam"),
           emit: sam_16s
