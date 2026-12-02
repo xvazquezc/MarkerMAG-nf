@@ -321,12 +321,15 @@ jobs, e.g. on NCI Gadi:
 
     params.tmp_dir = '$PBS_JOBFS'
     process {
-        withName: '.*MATAM_ASSEMBLE' { clusterOptions = '-l jobfs=200GB' }
-        withName: '.*LINK_16S'       { clusterOptions = '-l jobfs=400GB' }
-        withName: '.*GET_CP_NUM'     { clusterOptions = '-l jobfs=100GB' }
+        withName: '.*MATAM_ASSEMBLE' { clusterOptions = { "-l ncpus=${task.cpus},mem=${task.memory.toMega()}mb,jobfs=200GB,storage=gdata/<project>+scratch/<project>" } }
+        withName: '.*LINK_16S'       { clusterOptions = { "-l ncpus=${task.cpus},mem=${task.memory.toMega()}mb,jobfs=400GB,storage=gdata/<project>+scratch/<project>" } }
+        withName: '.*GET_CP_NUM'     { clusterOptions = { "-l ncpus=${task.cpus},mem=${task.memory.toMega()}mb,jobfs=100GB,storage=gdata/<project>+scratch/<project>" } }
     }
 
-`$PBS_JOBFS` is quoted so that each job expands it. MATAM_FILTER needs no
+`$PBS_JOBFS` is quoted so that each job expands it. With PBS Pro, a `-l` in
+`clusterOptions` makes Nextflow leave out its own resource line, so the whole
+line is given (CPUs, memory, storage, plus jobfs): with only `-l jobfs=...`
+the jobs get 1 CPU, 500 MB and no access to `/g/data`. MATAM_FILTER needs no
 such folder (SortMeRNA 7 keeps about 20 MB on disk).
 
 ### Nextflow outputs
