@@ -1158,6 +1158,57 @@ class BarrnapTests(unittest.TestCase):
         self.assertTrue((self.directory / "all.fasta").exists())
 
 
+class GcBiasRrnaWindowsTests(unittest.TestCase):
+    """MAG depth and GC bias leave out the windows on rRNA genes (MarkerMAG
+    compared str positions with int ones, so it kept them)."""
+
+    def setUp(self):
+        import random
+        self.cn = importlib.import_module("MarkerMAG.get_cp_num")
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name)
+        rng = random.Random(3)
+        self.contig = "m1___C___c1"
+        self.seq = "".join(rng.choice("ACGT") for _ in range(2000))
+        # 10x everywhere but the rRNA gene (801-1200), at 1000x
+        self.depth = {self.contig: {str(pos): (1000 if 801 <= pos <= 1200 else 10) for pos in range(1, 2001)}}
+        self.gff = self.directory / "combined_barrnap.gff"
+        self.gff.write_text(
+            "##gff-version 3\n"
+            f"{self.contig}\tbarrnap:0.9\trRNA\t801\t1200\t0\t+\t.\tName=16S_rRNA;product=16S ribosomal RNA\n")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def gc_bias(self, regions_to_ignore):
+        """(MAG depth, {GC: coverage}) from get_mag_gc_bias_worker."""
+        txt = self.directory / "m1_GC_bias.txt"
+        depth_gc = self.directory / "m1_depth_GC.txt"
+        with mock.patch.object(self.cn, "plot_gc_bias"):
+            self.cn.get_mag_gc_bias_worker([
+                "m1", {self.contig}, self.depth, {self.contig: self.seq}, {self.contig: len(self.seq)},
+                0, regions_to_ignore, 0, 100, {"m1": 50.0}, {"m1": [55.0]},
+                str(txt), str(self.directory / "m1_GC_bias.png"), str(depth_gc)])
+        mag_depth = float(depth_gc.read_text().split("\t")[1])
+        coverage = {int(line.split("\t")[0]): float(line.split("\t")[1])
+                    for line in txt.read_text().splitlines()[1:]}
+        return mag_depth, coverage
+
+    def test_regions_from_barrnap(self):
+        regions = self.cn.read_regions_to_ignore(str(self.gff), "___C___", 100)
+        self.assertEqual(regions, {"m1": {self.contig: set(range(701, 1201))}})
+
+    def test_windows_on_rrna_genes_are_left_out(self):
+        regions = self.cn.read_regions_to_ignore(str(self.gff), "___C___", 100)["m1"]
+        mag_depth, coverage = self.gc_bias(regions)
+        self.assertEqual(mag_depth, 10.0)
+        self.assertEqual(set(coverage.values()), {10.0})
+        # with nothing left out, the rRNA gene's depth gets in
+        mag_depth_all, coverage_all = self.gc_bias({})
+        self.assertGreater(mag_depth_all, 100)
+        self.assertGreater(max(coverage_all.values()), 10.0)
+
+
 class LinkCandidatesTests(unittest.TestCase):
     """markermag_link_candidates.py: what became of every candidate linkage."""
 

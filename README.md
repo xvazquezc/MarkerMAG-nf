@@ -393,6 +393,13 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
   MarkerMAG's own default is 25): the reads-to-MAG alignments are streamed
   through the filters into `samtools sort` and `samtools depth` for the MAGs
   with linked 16S, so no alignment file is written.
+  MAG depth and GC bias leave out the 100 bp windows on the MAGs' rRNA genes
+  (barrnap), as MarkerMAG means to: MarkerMAG compared the window positions
+  as text with the positions to leave out as numbers, so it kept them all.
+  These windows collect reads from every operon copy and from related
+  genomes; they raised the MAG depth slightly and, in the GC bias, the depth
+  in the bins near the 16S's own GC, which can be sparse in a high-GC MAG
+  and which the normalised copy number divides by.
 
 The top-level `linkages_summary.tsv` maps each sample to its persistent
 genome-level linkage table.

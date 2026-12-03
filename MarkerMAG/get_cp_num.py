@@ -487,6 +487,25 @@ def read_mag_depth(depth_file, mags, gnm_to_ctg_connector, subsample_pct):
     return depth
 
 
+def read_regions_to_ignore(barrnap_gff, gnm_to_ctg_connector, window_len):
+    """{MAG: {contig: {positions (int)}}}: from window_len bp before each rRNA
+    gene (barrnap) to its end. A window starting or ending at one of them is
+    left out of the MAG's depth and GC bias."""
+    region_to_ignore_dict = {}
+    with open(barrnap_gff) as gff:
+        for each_gene in gff:
+            if each_gene.startswith('#') or not each_gene.strip():
+                continue
+            each_gene_split = each_gene.strip().split('\t')
+            ctg_id = each_gene_split[0]
+            mag_id = ctg_id.split(gnm_to_ctg_connector)[0]
+            to_ignore_region_start = max(1, int(each_gene_split[3]) - window_len)
+            to_ignore_region_end = int(each_gene_split[4])
+            region_to_ignore_dict.setdefault(mag_id, {}).setdefault(ctg_id, set()).update(
+                range(to_ignore_region_start, to_ignore_region_end + 1))
+    return region_to_ignore_dict
+
+
 def get_mag_gc_bias_worker(argument_list):
 
     mag                                 = argument_list[0]
@@ -517,7 +536,9 @@ def get_mag_gc_bias_worker(argument_list):
             while window_start_pos <= (current_ctg_len - (ignore_ends_len_mag + window_len) + 1):
                 window_end_pos = window_start_pos + window_len - 1
 
-                if (str(window_start_pos) not in current_ctg_regions_to_ignore) and (str(window_end_pos) not in current_ctg_regions_to_ignore):
+                # Windows on rRNA genes are left out. The positions to ignore
+                # are int (MarkerMAG compared str with them, so none was).
+                if (window_start_pos not in current_ctg_regions_to_ignore) and (window_end_pos not in current_ctg_regions_to_ignore):
                     if (str(window_start_pos) in current_ctg_pos_depth_dict) and (str(window_end_pos) in current_ctg_pos_depth_dict):
 
                         # get sequence of current window
@@ -2239,33 +2260,7 @@ def get_16s_copy_num(args):
 
     report_and_log(('Get_cn: reading in Barrnap outputs'), pwd_log_file, keep_quiet)
 
-    # get region_to_ignore_dict
-    region_to_ignore_dict = {}
-    with open(combined_prefixed_mags_gff) as cpmg:
-        for each_gene in cpmg:
-            if not each_gene.startswith('#'):
-                each_gene_split = each_gene.strip().split('\t')
-                ctg_id = each_gene_split[0]
-                mag_id = ctg_id.split(gnm_to_ctg_connector)[0]
-                hit_start = int(each_gene_split[3])
-
-                # get to_ignore_region_start
-                to_ignore_region_start = hit_start - window_len
-                if to_ignore_region_start < 1:
-                    to_ignore_region_start = 1
-
-                # get to_ignore_region_end
-                hit_end = int(each_gene_split[4])
-                to_ignore_region_end = hit_end
-
-                # initialize dict
-                if mag_id not in region_to_ignore_dict:
-                    region_to_ignore_dict[mag_id] = dict()
-                if ctg_id not in region_to_ignore_dict[mag_id]:
-                    region_to_ignore_dict[mag_id][ctg_id] = set()
-
-                for pos in list(range(to_ignore_region_start, (to_ignore_region_end + 1))):
-                    region_to_ignore_dict[mag_id][ctg_id].add(pos)
+    region_to_ignore_dict = read_regions_to_ignore(combined_prefixed_mags_gff, gnm_to_ctg_connector, window_len)
 
     ################################################## read in depth file ##################################################
 
