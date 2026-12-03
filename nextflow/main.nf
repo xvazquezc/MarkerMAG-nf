@@ -84,6 +84,12 @@ def help_message() {
       --aln_pct        Min read alignment percentage (%)                 [default: ${params.aln_pct}]
                        (tool default: 35)
 
+    ── Linkage warnings (LINK_CANDIDATES) ────────────────────────────────────────
+      --own_16s_min_ctg_len  Min contig length (bp) for a MAG's own 16S  [default: ${params.own_16s_min_ctg_len}]
+                       to flag a linked 16S divergent from it (beyond --max_16s_div);
+                       on shorter contigs (may be misbinned) only a note
+      --own_16s_min_len      Min length (bp) of a MAG's own 16S (barrnap) [default: ${params.own_16s_min_len}]
+
     ── Copy number estimation ────────────────────────────────────────────────────
       --skip_cp_num    Skip copy number estimation (GET_CP_NUM)          [default: ${params.skip_cp_num}]
       --subsample_pct  % of reads used for MAG coverage and GC bias      [default: ${params.subsample_pct}]
@@ -136,6 +142,11 @@ def validate_params() {
     }
     if ( !(params.cp_num_seed.toString().trim() ==~ /\d+/) ) {
         error "ERROR: --cp_num_seed must be a whole number >= 0, not '${params.cp_num_seed}'"
+    }
+    ['own_16s_min_ctg_len', 'own_16s_min_len'].each { name ->
+        if ( !(params[name].toString().trim() ==~ /\d+/) ) {
+            error "ERROR: --${name} must be a whole number >= 0, not '${params[name]}'"
+        }
     }
     if ( !(params.matam_min_overlap_edge.toString().trim() ==~ /\d+/) ) {
         error "ERROR: --matam_min_overlap_edge must be a whole number >= 0, " +

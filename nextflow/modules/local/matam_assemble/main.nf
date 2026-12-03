@@ -15,6 +15,12 @@ process MATAM_ASSEMBLE {
     tag   "${meta.id}:pct${pct}"
     label 'process_matam'
 
+    // Published: the scaffolds and MATAM's log (as <id>_matam_pct<pct>.log).
+    publishDir { "${params.outdir}/${meta.id}/matam_assemble" }, mode: 'copy',
+               saveAs: { filename ->
+                   filename.endsWith('matam.log') ? "${meta.id}_matam_pct${pct}.log" : filename
+               }
+
     input:
     tuple val(meta), val(pct), path(forward), path(reverse), path(alignments)
     val   matam_db              // absolute MATAM DB prefix on shared storage
@@ -22,6 +28,8 @@ process MATAM_ASSEMBLE {
     output:
     tuple val(meta), path("${meta.id}_subsample_*_scaffolds.fasta"),
           emit: assembly
+    tuple val(meta), path("${meta.id}_matam_pct*_wd/matam.log"),
+          optional: true, emit: log
 
     script:
     """

@@ -12,6 +12,8 @@ process POLISH_16S {
 
     output:
     tuple val(meta), path("${meta.id}_16S_polished.fasta"), emit: polished
+    // Barrnap's 16S calls on the clustered 16S (and its log).
+    tuple val(meta), path("${meta.id}_16S_polished.{gff,log}"), optional: true, emit: barrnap
 
     script:
     """

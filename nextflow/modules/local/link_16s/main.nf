@@ -16,8 +16,8 @@ process LINK_16S {
     tag   "${meta.id}"
     label 'process_high'
 
-    // The reads-to-16S SAM is only for GET_CP_NUM (~10 GB for a full
-    // sample): not published.
+    // Published: every declared output but the reads-to-16S SAM, which is
+    // only for GET_CP_NUM (~10 GB for a full sample).
     publishDir { "${params.outdir}/${meta.id}/link_16s" }, mode: 'copy',
                saveAs: { filename ->
                    filename.contains('_MarkerMAG_wd') && !filename.endsWith('.sam') ? filename : null
@@ -42,6 +42,30 @@ process LINK_16S {
           emit: sam_16s
     tuple val(meta), path("${meta.id}_MarkerMAG_wd/*.log"),
           emit: log
+    // MarkerMAG's other reported outputs: the linkage plots (Sankey, HTML)
+    // and the linking profiles for Tablet.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_linkages_plot_round*.html"),
+          optional: true, emit: plots
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_linkage_visualization_rd*", type: 'dir'),
+          optional: true, emit: visualization
+    // The candidate linkages, before link chose among them (LINK_CANDIDATES):
+    // round 1 at genome level after the read checks, and at contig level with
+    // the read checks; round 2 at genome level.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd1_wd/${meta.id}_stats_combined.txt"),
+          path("${meta.id}_MarkerMAG_wd/${meta.id}_rd1_wd/${meta.id}_linkages_QC.txt"),
+          optional: true, emit: candidates_rd1
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd2_wd/stats_GapFilling_gnm.txt"),
+          optional: true, emit: candidates_rd2
+    // Barrnap's rRNA calls on the MAGs (contigs named <MAG>___C___<contig>):
+    // LINK_CANDIDATES checks the linked 16S against the MAGs' own.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd1_wd/input_MAGs/combined_barrnap.gff"),
+          optional: true, emit: mag_barrnap
+    // Pairwise identities of the 16S (link's rules use them) and round 2's
+    // read checks.
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd1_wd/${meta.id}_pairwise_marker_similarity.txt"),
+          optional: true, emit: marker_similarity
+    tuple val(meta), path("${meta.id}_MarkerMAG_wd/${meta.id}_rd2_wd/stats_mini_assembly_to_*_qc_report.txt"),
+          optional: true, emit: candidates_rd2_qc
 
     script:
     // --tmp_dir (e.g. node-local disk): link's large working files, such as

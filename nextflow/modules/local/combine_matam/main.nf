@@ -5,6 +5,9 @@ process COMBINE_MATAM {
     tag   "${meta.id}"
     label 'process_low'
 
+    // Every 16S assembled, before clustering.
+    publishDir { "${params.outdir}/${meta.id}/matam_assemble" }, mode: 'copy'
+
     input:
     tuple val(meta), path(assemblies)   // list of per-pct scaffold fastas
 

@@ -11,6 +11,14 @@ process MATAM_FILTER {
     tag   "${meta.id}"
     label 'process_matam_filter'
 
+    // Published: the 16S read pair and MATAM's log (as <id>_matam_filter.log);
+    // not the alignments, which are only for the assemblies.
+    publishDir { "${params.outdir}/${meta.id}/matam_filter" }, mode: 'copy',
+               saveAs: { filename ->
+                   filename.endsWith('matam.log') ? "${meta.id}_matam_filter.log"
+                       : filename.startsWith("${meta.id}_16S_R") ? filename : null
+               }
+
     input:
     tuple val(meta), path(r1), path(r2)
     val   matam_db              // absolute MATAM DB prefix on shared storage
@@ -20,6 +28,8 @@ process MATAM_FILTER {
           emit: reads_16s
     tuple val(meta), path("${meta.id}_16S.sam*"),
           emit: alignments
+    tuple val(meta), path("${meta.id}_filter_wd/matam.log"),
+          optional: true, emit: log
 
     script:
     """

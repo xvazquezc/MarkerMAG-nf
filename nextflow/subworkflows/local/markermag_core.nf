@@ -1,7 +1,8 @@
 // MARKERMAG_CORE subworkflow
 //
-// Runs the main linkage analysis (LINK_16S) and then, unless --skip_cp_num,
-// the copy-number estimation (GET_CP_NUM).
+// Runs the main linkage analysis (LINK_16S), the summary of its candidate
+// linkages (LINK_CANDIDATES) and then, unless --skip_cp_num, the copy-number
+// estimation (GET_CP_NUM).
 //
 // Inputs:
 //   ch_samples : [meta, r1, r2, mag_dir, mag_ext, marker_16s]
@@ -11,7 +12,8 @@
 //   cp_num_16s   : [meta, copy_num_by_16S.txt]   (may be empty if skipped)
 //   cp_num_mag   : [meta, copy_num_by_MAG.txt]   (may be empty if skipped)
 
-include { LINK_16S    } from '../../modules/local/link_16s/main'
+include { LINK_16S        } from '../../modules/local/link_16s/main'
+include { LINK_CANDIDATES } from '../../modules/local/link_candidates/main'
 include { GET_CP_NUM  } from '../../modules/local/get_cp_num/main'
 
 workflow MARKERMAG_CORE {
@@ -25,6 +27,28 @@ workflow MARKERMAG_CORE {
     // so -no_polish and -no_cluster are always passed from within LINK_16S.
     //
     LINK_16S ( ch_samples )
+
+    //
+    // Every candidate linkage and what became of it, with the linked and
+    // near-miss 16S and warnings (16S matching several MAGs, 16S divergent
+    // from the MAG's own). all_16s, round 2 and the MAGs' barrnap calls may
+    // be missing: given as [].
+    //
+    ch_candidates = LINK_16S.out.linkages_gnm
+        .join( LINK_16S.out.qc_16s, by: 0 )
+        .join( LINK_16S.out.candidates_rd1, by: 0 )
+        .join( LINK_16S.out.all_16s, by: 0, remainder: true )
+        .join( LINK_16S.out.candidates_rd2, by: 0, remainder: true )
+        .join( LINK_16S.out.mag_barrnap, by: 0, remainder: true )
+        .filter { row -> row[1] != null }
+        .join( ch_samples, by: 0 )
+        .map { meta, linkages, qc_16s, stats_combined, linkages_qc, all_16s, gapfilling, mag_barrnap,
+               _r1, _r2, mag_dir, mag_ext, _marker ->
+            tuple(meta, linkages, qc_16s, all_16s ?: [], stats_combined, linkages_qc, gapfilling ?: [],
+                  mag_barrnap ?: [], mag_dir, mag_ext)
+        }
+
+    LINK_CANDIDATES ( ch_candidates )
 
     //
     // Copy number, once (LINK_16S runs with -skip_cn), from the 16S and the

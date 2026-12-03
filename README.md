@@ -336,10 +336,55 @@ such folder (SortMeRNA 7 keeps about 20 MB on disk).
 
 Per-sample outputs are written beneath `--outdir/<sample>/`:
 
++ `matam_filter/` (MATAM route): the 16S read pair MATAM extracted
+  (`<sample>_16S_R1/R2`) and MATAM's log (`<sample>_matam_filter.log`).
++ `matam_assemble/` (MATAM route): each subset's scaffolds
+  (`<sample>_subsample_<pct>_scaffolds.fasta`) and MATAM log
+  (`<sample>_matam_pct<pct>.log`), and all of them combined before
+  clustering (`<sample>_assembled_16S_combined.fasta`).
 + `uclust_16s/`: clustered 16S FASTA, VSEARCH `.uc` table, and membership table.
-+ `polish_16s/`: Barrnap-polished 16S FASTA.
-+ `link_16s/`: MarkerMAG linkage tables, logs, plots, and working outputs.
-+ `get_cp_num/`: copy number of the linked 16S (unless `--skip_cp_num`).
++ `polish_16s/`: Barrnap-polished 16S FASTA, with Barrnap's `.gff` and log.
++ `link_16s/<sample>_MarkerMAG_wd/`: MarkerMAG link's outputs: the linkages
+  by genome and by contig, the 16S before and after the length filter
+  (`*_all.fasta`, `*_min<N>bp.fasta`), the log, the linkage plots
+  (`*_linkages_plot_round1/2.html`) and the linking profiles for Tablet
+  (`*_linkage_visualization_rd1/2/`); and the candidate linkages link chose
+  from: round 1 at genome level after the read checks
+  (`<sample>_rd1_wd/<sample>_stats_combined.txt`) and at contig level with
+  the read checks (`<sample>_linkages_QC.txt`), the pairwise identities of
+  the 16S (`<sample>_pairwise_marker_similarity.txt`), round 2
+  (`<sample>_rd2_wd/stats_GapFilling_gnm.txt`,
+  `stats_mini_assembly_to_*_qc_report.txt`), and barrnap's rRNA calls on the
+  MAGs (`<sample>_rd1_wd/input_MAGs/combined_barrnap.gff`). Not the
+  reads-to-16S SAM.
++ `link_16s/` (LINK_CANDIDATES, from those tables):
+  + `<sample>_linkage_candidates.tsv`: every 16S-MAG pair with linking reads,
+    its round and read pairs, and what became of it: `linked`, `failed_QC`
+    (round 1: no contig of the MAG passed the read checks), `below_min_link`,
+    `16S_linked_to_other_MAG`, `MAG_linked_to_other_16S` or `not_selected`
+    (left out by link's other rules: 16S similarity, ties).
+  + `<sample>_16S_status.tsv`: every 16S given to link, its length and status
+    (`linked`, `near_miss`: a candidate passed the read checks but was not
+    kept, `failed_QC_only`, `no_candidate`, `below_min_len`), its best
+    candidate MAG, the number of MAGs it matches and its warnings.
+  + `<sample>_linkage_warnings.tsv`: every linkage, with the other MAGs its
+    16S matches, the MAG's own 16S (barrnap, from link's run on the MAGs) and
+    the linked 16S's identity to it (blastn, longest alignment), and warnings:
+    + `multi_MAG(n)`: the 16S matches n >= 2 MAGs (candidates that passed
+      link's read checks, any round), whichever was linked. Also given for
+      every 16S in `<sample>_16S_status.tsv`.
+    + `divergent_from_MAG_16S`: the MAG has a 16S of its own (at least
+      `--own_16s_min_len` bp, default 500) on a contig of at least
+      `--own_16s_min_ctg_len` bp (default 10000; a full rRNA operon is
+      ~5 kb), and the linked 16S is less than 100 - `--max_16s_div` %
+      identical to it (or does not align over half of it). A MAG's 16S on a
+      shorter contig, which may be misbinned, gives only a note.
+  + `<sample>_16S_linked.fasta` and `<sample>_16S_near_miss.fasta` (the 16S
+    with candidates but no linkage; the best candidate is in the header).
++ `get_cp_num/`: copy number of the linked 16S (unless `--skip_cp_num`),
+  with what it is made of: MAG depth and GC, 16S coverage by the linked and
+  by all the 16S, the 16S regions (V-Xtractor), each MAG's GC bias (table and
+  plot), and the log.
   Estimated once, after linking (LINK_16S runs with `-skip_cn`), from the
   16S and the reads-to-16S alignment that linking used and with link's
   settings, so the results are those of `MarkerMAG link`. A failure here
@@ -347,8 +392,7 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
   MAG coverage and GC bias use all reads by default (`--subsample_pct 100`;
   MarkerMAG's own default is 25): the reads-to-MAG alignments are streamed
   through the filters into `samtools sort` and `samtools depth` for the MAGs
-  with linked 16S, so no alignment file is written and memory stays at a
-  few GB.
+  with linked 16S, so no alignment file is written.
 
 The top-level `linkages_summary.tsv` maps each sample to its persistent
 genome-level linkage table.

@@ -20,6 +20,13 @@ process GET_CP_NUM {
           optional: true, emit: cp_num_16s
     tuple val(meta), path("${meta.id}_get_16S_cp_num_wd/${meta.id}_copy_num_by_MAG.txt"),
           optional: true, emit: cp_num_mag
+    // What the copy numbers are made of: MAG depth and GC, 16S coverage by
+    // the linked and by all the 16S, the 16S regions (V-Xtractor), each
+    // MAG's GC bias (table and plot), and the log.
+    tuple val(meta), path("${meta.id}_get_16S_cp_num_wd/${meta.id}{.log,_MAG_depth_GC_content.txt,_MAG_16S_cov_*.txt,_16S_cov_GC_content_*.txt,_16S_vxtractor.csv}"),
+          optional: true, emit: details
+    tuple val(meta), path("${meta.id}_get_16S_cp_num_wd/${meta.id}_GC_bias", type: 'dir'),
+          optional: true, emit: gc_bias
 
     script:
     """

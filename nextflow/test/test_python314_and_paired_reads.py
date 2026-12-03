@@ -1158,5 +1158,166 @@ class BarrnapTests(unittest.TestCase):
         self.assertTrue((self.directory / "all.fasta").exists())
 
 
+class LinkCandidatesTests(unittest.TestCase):
+    """markermag_link_candidates.py: what became of every candidate linkage."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name)
+        wd = self.directory / "S_MarkerMAG_wd"
+        (wd / "S_rd1_wd").mkdir(parents=True)
+        (wd / "S_rd2_wd").mkdir()
+        import random
+        self.random = random.Random(7)
+        seqs = {n: self.random_seq(1300) for n in "abcde"}
+        self.seqs = seqs
+        (wd / "S_unpolished_min1200bp.fasta").write_text(
+            "".join(f">{n}\n{s}\n" for n, s in seqs.items()))
+        (wd / "S_unpolished_all.fasta").write_text(
+            "".join(f">{n}\n{s}\n" for n, s in seqs.items()) + ">short\nACGT\n")
+        (wd / "S_linkages_by_genome.txt").write_text(
+            "MarkerGene\tGenomicSeq\tLinkage\tRound\na\tm1\t50\tRd1\nd\tm4\t12\tRd2\n")
+        (wd / "S_rd1_wd" / "S_stats_combined.txt").write_text(
+            "MarkerGene,GenomicSeq,Number\n"
+            "MarkerGene__a,GenomicSeq__m1,50\n"
+            "MarkerGene__a,GenomicSeq__m2,30\n"   # the 16S went to m1
+            "MarkerGene__b,GenomicSeq__m1,20\n"   # m1 took another 16S
+            "MarkerGene__b,GenomicSeq__m3,5\n")   # below -min_link 9
+        (wd / "S_rd1_wd" / "S_linkages_QC.txt").write_text(
+            "Marker\tContig\tLinkages\n"
+            "a\tm1___C___c1\t30\na\tm1___C___c2\t20\n"
+            "c\tm5___C___c7\t4\nc\tm5___C___c8\t3\n")  # c: read checks failed
+        (wd / "S_rd2_wd" / "stats_GapFilling_gnm.txt").write_text(
+            "MarkerGene,GenomicSeq,Number\nMarkerGene__d,GenomicSeq__m4,12\n")
+        self.wd = wd
+        self.script = load_script("markermag_link_candidates")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def random_seq(self, length):
+        return "".join(self.random.choice("ACGT") for _ in range(length))
+
+    def mutate(self, seq, every):
+        """seq with one substitution every `every` bp."""
+        other = {"A": "C", "C": "G", "G": "T", "T": "A"}
+        return "".join(other[b] if i % every == 0 else b for i, b in enumerate(seq))
+
+    def write_mags(self, own_a, own_d, m1_contig_len=12000, m4_contig_len=6000):
+        """m1 carries own_a (+ strand), m4 own_d (- strand); link's barrnap gff."""
+        mags = self.directory / "mags"
+        mags.mkdir(exist_ok=True)
+        c1 = self.random_seq(2000) + own_a
+        c1 += self.random_seq(m1_contig_len - len(c1))
+        rc = own_d[::-1].translate(str.maketrans("ACGT", "TGCA"))
+        c5 = self.random_seq(1000) + rc
+        c5 += self.random_seq(m4_contig_len - len(c5))
+        (mags / "m1.fa").write_text(f">c0\n{self.random_seq(500)}\n>c1\n{c1}\n")
+        (mags / "m4.fa").write_text(f">c5\n{c5}\n")
+        gff = self.directory / "combined_barrnap.gff"
+        gff.write_text(
+            "##gff-version 3\n"
+            f"m1___C___c1\tbarrnap\trRNA\t2001\t{2000 + len(own_a)}\t0\t+\t.\tName=16S_rRNA;product=16S\n"
+            f"m4___C___c5\tbarrnap\trRNA\t1001\t{1000 + len(own_d)}\t0\t-\t.\tName=16S_rRNA;product=16S\n"
+            "m1___C___c0\tbarrnap\trRNA\t1\t100\t0\t+\t.\tName=5S_rRNA;product=5S\n")
+        return ["--mag_gff", str(gff), "--mag_dir", str(mags), "--mag_ext", "fa"]
+
+    def run_script(self, *extra):
+        with working_directory(self.directory), mock.patch("sys.stdout", io.StringIO()):
+            self.script.main(["--prefix", "S", "--min_link", "9", *extra])
+
+    def table(self, name):
+        lines = (self.directory / name).read_text().splitlines()
+        header = lines[0].split("\t")
+        return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+    def test_status_of_every_candidate(self):
+        self.run_script("--wd", str(self.wd))
+        status = {(r["16S"], r["MAG"], r["Round"]): (r["Reads"], r["Status"])
+                  for r in self.table("S_linkage_candidates.tsv")}
+        self.assertEqual(status, {
+            ("a", "m1", "Rd1"): ("50", "linked"),
+            ("a", "m2", "Rd1"): ("30", "16S_linked_to_other_MAG"),
+            ("b", "m1", "Rd1"): ("20", "MAG_linked_to_other_16S"),
+            ("b", "m3", "Rd1"): ("5", "below_min_link"),
+            ("c", "m5", "Rd1"): ("7", "failed_QC"),   # summed over its contigs
+            ("d", "m4", "Rd2"): ("12", "linked"),
+        })
+
+    def test_status_and_sequences_of_every_16s(self):
+        self.run_script("--wd", str(self.wd))
+        status = {r["16S"]: r["Status"] for r in self.table("S_16S_status.tsv")}
+        self.assertEqual(status, {"a": "linked", "b": "near_miss", "c": "failed_QC_only",
+                                  "d": "linked", "e": "no_candidate", "short": "below_min_len"})
+        best_b = next(r for r in self.table("S_16S_status.tsv") if r["16S"] == "b")
+        self.assertEqual((best_b["Best_candidate_MAG"], best_b["Best_candidate_reads"]), ("m1", "20"))
+        near = list(SeqIO.parse(self.directory / "S_16S_near_miss.fasta", "fasta"))
+        self.assertEqual([r.id for r in near], ["b", "c"])
+        self.assertEqual(str(near[0].seq), self.seqs["b"])
+        self.assertIn("status=near_miss best=m1(20,Rd1,MAG_linked_to_other_16S)", near[0].description)
+        linked = list(SeqIO.parse(self.directory / "S_16S_linked.fasta", "fasta"))
+        self.assertEqual([(r.id, r.description.split(" ", 1)[1]) for r in linked],
+                         [("a", "MAG=m1(50,Rd1)"), ("d", "MAG=m4(12,Rd2)")])
+
+    def test_explicit_files_without_round_2_or_all_16s(self):
+        rd1 = self.wd / "S_rd1_wd"
+        self.run_script("--linkages", str(self.wd / "S_linkages_by_genome.txt"),
+                        "--qc_16s", str(self.wd / "S_unpolished_min1200bp.fasta"),
+                        "--stats_combined", str(rd1 / "S_stats_combined.txt"),
+                        "--linkages_qc", str(rd1 / "S_linkages_QC.txt"))
+        rounds = {r["Round"] for r in self.table("S_linkage_candidates.tsv")}
+        self.assertEqual(rounds, {"Rd1"})
+        status = {r["16S"]: r["Status"] for r in self.table("S_16S_status.tsv")}
+        self.assertNotIn("short", status)
+        self.assertEqual(status["d"], "linked")
+
+    def test_multi_mag_warning_for_any_16s(self):
+        self.run_script("--wd", str(self.wd))
+        warnings = {r["16S"]: (r["MAGs_matching"], r["Warnings"]) for r in self.table("S_16S_status.tsv")}
+        # a: m1 and m2; b: m1 and m3 (below -min_link, but past the read
+        # checks); c: only failed the read checks; d: m4 only.
+        self.assertEqual(warnings["a"], ("2", "multi_MAG(2)"))
+        self.assertEqual(warnings["b"], ("2", "multi_MAG(2)"))
+        self.assertEqual(warnings["c"], ("0", "-"))
+        self.assertEqual(warnings["d"], ("1", "-"))
+        linkage = {r["16S"]: r for r in self.table("S_linkage_warnings.tsv")}
+        self.assertEqual(linkage["a"]["Warnings"], "multi_MAG(2)")
+        self.assertEqual(linkage["a"]["Other_MAGs(reads,round,status)"], "m2(30,Rd1,16S_linked_to_other_MAG)")
+        self.assertEqual(linkage["a"]["MAG_own_16S"], "-")   # no --mag_gff
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", "command -v blastn"], capture_output=True).returncode == 0,
+                         "blastn not installed")
+    def test_divergent_from_mags_own_16s_on_long_contig(self):
+        # m1's own 16S is 1 substitution in 12 bp (~92%) from the linked a, on a
+        # 12 kb contig: warning. m4's is as divergent from d, on a 6 kb contig:
+        # a note only.
+        options = self.write_mags(self.mutate(self.seqs["a"], 12), self.mutate(self.seqs["d"], 12))
+        self.run_script("--wd", str(self.wd), *options)
+        linkage = {r["16S"]: r for r in self.table("S_linkage_warnings.tsv")}
+        self.assertEqual(linkage["a"]["Warnings"], "multi_MAG(2),divergent_from_MAG_16S")
+        self.assertEqual(linkage["a"]["MAG_own_16S"], "c1:2001-3300")
+        self.assertEqual(linkage["a"]["MAG_own_16S_contig_len"], "12000")
+        self.assertTrue(linkage["a"]["Identity_to_MAG_own_16S(aligned_bp)"].startswith("91."))
+        self.assertEqual(linkage["d"]["Warnings"], "-")
+        self.assertIn("only on contigs under 10000 bp", linkage["d"]["Note"])
+        status = {r["16S"]: r["Warnings"] for r in self.table("S_16S_status.tsv")}
+        self.assertEqual(status["a"], "multi_MAG(2),divergent_from_MAG_16S")
+        # a shorter contig threshold makes m4's 16S count
+        self.run_script("--wd", str(self.wd), *options, "--own_16s_min_ctg_len", "5000")
+        linkage = {r["16S"]: r for r in self.table("S_linkage_warnings.tsv")}
+        self.assertEqual(linkage["d"]["Warnings"], "divergent_from_MAG_16S")
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", "command -v blastn"], capture_output=True).returncode == 0,
+                         "blastn not installed")
+    def test_no_warning_when_linked_16s_is_the_mags_own(self):
+        # m1 carries a (one difference: 99.9%); m4 carries d on the - strand.
+        options = self.write_mags(self.mutate(self.seqs["a"], 1300), self.seqs["d"], m4_contig_len=20000)
+        self.run_script("--wd", str(self.wd), *options)
+        linkage = {r["16S"]: r for r in self.table("S_linkage_warnings.tsv")}
+        self.assertEqual(linkage["a"]["Warnings"], "multi_MAG(2)")
+        self.assertEqual(linkage["d"]["Warnings"], "-")
+        self.assertEqual(linkage["d"]["Identity_to_MAG_own_16S(aligned_bp)"], "100.0(1300)")
+
+
 if __name__ == "__main__":
     unittest.main()
