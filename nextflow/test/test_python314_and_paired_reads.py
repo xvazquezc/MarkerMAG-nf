@@ -1369,6 +1369,245 @@ class LinkCandidatesTests(unittest.TestCase):
         self.assertEqual(linkage["d"]["Warnings"], "-")
         self.assertEqual(linkage["d"]["Identity_to_MAG_own_16S(aligned_bp)"], "100.0(1300)")
 
+    def write_tablet(self, rnd, marker, mag, sub, cbd_header=None, cbd_seq="", reads=()):
+        """A Tablet folder of link's for one contig (or mini-assembly) of a linkage."""
+        folder = self.wd / f"S_linkage_visualization_{rnd}" / f"{marker}___{mag}" / sub
+        folder.mkdir(parents=True)
+        if cbd_header:
+            (folder / f"{sub}_cbd.fa").write_text(f">{cbd_header}\n{cbd_seq}\n")
+        (folder / f"{sub}_R1.fa").write_text("".join(f">r{i}.1\n{r1}\n" for i, (r1, _) in enumerate(reads)))
+        (folder / f"{sub}_R2.fa").write_text("".join(f">r{i}.2\n{r2}\n" for i, (_, r2) in enumerate(reads)))
+
+    def test_16s_joined_to_its_contig_and_mags_with_16s(self):
+        # a (round 1) joins m1's c1, whose right end holds a's first 60 bp; d
+        # (round 2) has no Tablet folder: not placed, added to m4 as a record.
+        flank = self.random_seq(3000)
+        mags = self.directory / "mags"
+        mags.mkdir()
+        (mags / "m1.fa").write_text(f">c0 first\n{self.random_seq(500)}\n>c1\n{flank + self.seqs['a'][:60]}\n")
+        (mags / "m4.fa").write_text(f">c5\n{self.random_seq(800)}\n")
+        self.write_tablet("rd1", "a", "m1", "a___m1___c1", "MAG_NNN_Marker", "ACGT")
+        self.run_script("--wd", str(self.wd), "--mag_dir", str(mags), "--mag_ext", "fa")
+        rows = {r["16S"]: r for r in self.table("S_16S_scaffolds.tsv")}
+        self.assertEqual((rows["a"]["Placement"], rows["a"]["Scaffold"], rows["a"]["Layout"]),
+                         ("scaffolded", "c1_with_a", "c1(+)|16S(+)"))
+        self.assertEqual(rows["a"]["Joins"], "overlap 60 bp (100.0%)")
+        self.assertEqual(rows["a"]["Trusted"], "no")          # multi_MAG(2)
+        self.assertEqual(rows["d"]["Placement"], "unplaced")
+        m1 = {r.id: (r.description, str(r.seq)) for r in
+              SeqIO.parse(self.directory / "S_MAGs_with_16S" / "all" / "m1.fa", "fasta")}
+        self.assertEqual(set(m1), {"c0", "c1_with_a"})
+        self.assertEqual(m1["c0"][0], "c0 first")              # other records as they were
+        self.assertEqual(m1["c1_with_a"][1], flank + self.seqs["a"])
+        m4 = [r.id for r in SeqIO.parse(self.directory / "S_MAGs_with_16S" / "all" / "m4.fa", "fasta")]
+        self.assertEqual(m4, ["c5", "d"])
+        self.assertEqual(os.listdir(self.directory / "S_MAGs_with_16S" / "trusted"), [])
+        linkage = {r["16S"]: r for r in self.table("S_linkage_warnings.tsv")}
+        self.assertEqual((linkage["a"]["Placement"], linkage["a"]["Scaffolds"], linkage["a"]["Trusted"]),
+                         ("scaffolded", "c1_with_a", "no"))
+        status = {r["16S"]: r for r in self.table("S_16S_status.tsv")}
+        self.assertEqual((status["a"]["Placement"], status["a"]["Trusted"]), ("m1:scaffolded", "m1:no"))
+        self.assertEqual(status["b"]["Placement"], "-")
+
+
+BOWTIE2 = subprocess.run(["sh", "-c", "command -v bowtie2"], capture_output=True).returncode == 0
+BLASTN = subprocess.run(["sh", "-c", "command -v blastn"], capture_output=True).returncode == 0
+
+
+class ScaffoldTests(unittest.TestCase):
+    """markermag_scaffold_16s.py: each linked 16S joined to its contig(s)."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name)
+        import random
+        self.random = random.Random(11)
+        self.S = load_script("markermag_scaffold_16s")
+        self.s16 = self.seq(1500)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def seq(self, length):
+        return "".join(self.random.choice("ACGT") for _ in range(length))
+
+    def tablet(self, folder, sub, cbd=None, reads=()):
+        path = self.directory / folder / sub
+        path.mkdir(parents=True)
+        if cbd:
+            (path / f"{sub}_cbd.fa").write_text(f">{cbd[0]}\n{cbd[1]}\n")
+        (path / f"{sub}_R1.fa").write_text("".join(f">p{i}.1\n{a}\n" for i, (a, _) in enumerate(reads)))
+        (path / f"{sub}_R2.fa").write_text("".join(f">p{i}.2\n{b}\n" for i, (_, b) in enumerate(reads)))
+        return path
+
+    def pairs(self, genome, start, end, insert=300, length=150, step=5):
+        """FR read pairs of genome, fragments starting from start to end."""
+        S = self.S
+        return [(genome[i:i + length], S.revcomp(genome[i + insert - length:i + insert]))
+                for i in range(start, min(end, len(genome) - insert), step)]
+
+    def place(self, rnd, mag, contigs, calls=None, **kw):
+        return self.S.place("a", mag, rnd, self.s16, contigs, calls or {}, str(self.directory / "rd1"),
+                            str(self.directory / "rd2"), 300, str(self.directory / "work"), **kw)
+
+    def test_ends_link_recorded(self):
+        ends = self.S.cbd_ends
+        self.assertEqual(ends("Marker_NNN_MAG"), {"Marker": "R", "MAG": "L"})
+        self.assertEqual(ends("MAG_NNN_Marker"), {"MAG": "R", "Marker": "L"})
+        self.assertEqual(ends("Marker_RC_NNN_MAG"), {"Marker": "L", "MAG": "L"})
+        self.assertEqual(ends("MAG_NNN_Marker_RC"), {"MAG": "R", "Marker": "R"})
+        self.assertIsNone(ends("Marker"))
+
+    def test_contig_as_link_uses_it(self):
+        contig = self.seq(1000)
+        # a 16S call within 100 bp of the right end: link keeps 1..start
+        self.assertEqual(self.S.link_contig(contig, [(951, 1000)]), (contig[:951], "", contig[951:]))
+        self.assertEqual(self.S.link_contig(contig, [(30, 200)]), (contig[200:], contig[:200], ""))
+        self.assertEqual(self.S.link_contig(contig, [(400, 600)]), (contig, "", ""))
+
+    def test_overlap_with_a_few_differences(self):
+        left, right = self.seq(500), self.seq(500)
+        tail = list(right[:128])
+        for i in (10, 50, 90):    # 3 differences in 128 bp: 97.7%
+            tail[i] = "A" if tail[i] != "A" else "C"
+        found = self.S.best_overlap(left + "".join(tail), right, 1000)
+        self.assertEqual((found[0], round(found[1], 3)), (128, 0.977))
+        self.assertIsNone(self.S.best_overlap(left, right, 1000))
+
+    def test_contig_16s_and_contig_at_either_end(self):
+        # c1's right end overlaps the 16S's start, c2's left end its end;
+        # c3 holds the start of the 16S, reverse-complemented, at its left end.
+        x, y, z = self.seq(2000), self.seq(2000), self.seq(2000)
+        S = self.S
+        contigs = {"c1": x + self.s16[:40], "c2": self.s16[-50:] + y, "c3": S.revcomp(z + self.s16[:45])}
+        self.tablet("rd1/a___m2", "a___m2___c1", ("MAG_NNN_Marker", "N"))
+        self.tablet("rd1/a___m2", "a___m2___c2", ("Marker_NNN_MAG", "N"))
+        result = self.place("Rd1", "m2", contigs)
+        (scaffold,) = result["scaffolds"]
+        self.assertEqual(scaffold["contigs"], ["c1", "c2"])
+        self.assertEqual(scaffold["seq"], x + self.s16 + y)
+        self.assertEqual(scaffold["layout"], "c1(+)|16S(+)|c2(+)")
+        self.assertEqual(S.scaffold_id(scaffold["contigs"], "a"), "c1_with_a_with_c2")
+        self.tablet("rd1/a___m3", "a___m3___c3", ("Marker_RC_NNN_MAG", "N"))
+        (scaffold,) = self.place("Rd1", "m3", contigs)["scaffolds"]
+        self.assertEqual(scaffold["layout"], "16S(-)|c3(+)")       # the contig keeps its strand
+        self.assertEqual(scaffold["seq"], S.revcomp(z + self.s16))
+
+    def test_several_contigs_at_one_end_each_get_the_16s(self):
+        x, y = self.seq(1500), self.seq(1500)
+        contigs = {"c1": x + self.s16[:40], "c2": y + self.s16[:70]}
+        self.tablet("rd1/a___m1", "a___m1___c1", ("MAG_NNN_Marker", "N"))
+        self.tablet("rd1/a___m1", "a___m1___c2", ("MAG_NNN_Marker", "N"))
+        scaffolds = self.place("Rd1", "m1", contigs)["scaffolds"]
+        self.assertEqual([(s["contigs"], s["seq"]) for s in scaffolds],
+                         [(["c1"], x + self.s16), (["c2"], y + self.s16)])
+
+    def test_reads_in_the_middle_no_join(self):
+        self.tablet("rd1/a___m1", "a___m1___c1")       # no _cbd.fa
+        result = self.place("Rd1", "m1", {"c1": self.seq(3000)})
+        self.assertEqual((result["scaffolds"], result["contigs"]), ([], {"c1": None}))
+        place = self.S.placement
+        self.assertEqual(place(result, 99.5, 99), "already_in_MAG")
+        self.assertEqual(place(result, 91.0, 99), "conflict_with_MAG_16S")
+        self.assertEqual(place(result, None, 99), "unplaced")
+
+    def test_16s_link_removed_from_the_contig_end_put_back(self):
+        x = self.seq(3000)
+        contig = x + self.s16[:300]
+        self.tablet("rd1/a___m1", "a___m1___c1", ("MAG_NNN_Marker", "N"))
+        calls = {"m1___C___c1": [(3001, 3300)]}      # link keeps 1..3001
+        (scaffold,) = self.place("Rd1", "m1", {"c1": contig}, calls)["scaffolds"]
+        self.assertEqual(scaffold["seq"], x + self.s16)
+        self.assertEqual(scaffold["warnings"], [])
+        self.assertIn("put back", scaffold["notes"][0])
+
+    def test_round_2_mini_assembly_between_contig_and_16s(self):
+        # The mini-assembly holds the 16S's first 400 bp; link found no ends for
+        # it (reads in the middle): they come from the overlap.
+        z, w = self.seq(500), self.seq(2000)
+        mini = z + self.s16[:400]
+        name = "NODE_1_length_900_cov_1.0"
+        contigs = {"c6": w + z[:80]}
+        self.tablet("rd2/a___m6", f"{name}___a")
+        self.tablet("rd2/a___m6", f"{name}___m6___c6_r", ("Mini_NNN_MAG", mini + "N" * 50 + w[-600:]))
+        (scaffold,) = self.place("Rd2", "m6", contigs)["scaffolds"]
+        self.assertEqual(scaffold["layout"], "c6(+)|mini(+)|16S(+)")
+        self.assertEqual(scaffold["seq"], w + z + self.s16)
+
+    @unittest.skipUnless(BOWTIE2 and BLASTN, "bowtie2 or blastn not installed")
+    def test_gap_closed_by_reads_across_it(self):
+        genome = self.seq(3000)
+        left, right = genome[:1400], genome[1600:]
+        self.tablet("rd1", "j", reads=self.pairs(genome, 1000, 1700))
+        files = ([str(self.directory / "rd1/j/j_R1.fa")], [str(self.directory / "rd1/j/j_R2.fa")])
+        seq, desc, confirmed, warnings = self.S.join(left, right, files, 300, str(self.directory / "w"),
+                                                     "bowtie2", 1)
+        self.assertEqual(seq, genome)
+        self.assertTrue(desc.startswith("closed by reads"), desc)
+        self.assertEqual((confirmed, warnings), (True, []))
+
+    @unittest.skipUnless(BOWTIE2 and BLASTN, "bowtie2 or blastn not installed")
+    def test_gap_sized_from_pairs(self):
+        genome = self.seq(4000)
+        left, right = genome[:1500], genome[2300:]       # 800 bp gap
+        self.tablet("rd1", "j", reads=self.pairs(genome, 300, 2400, insert=1000))
+        files = ([str(self.directory / "rd1/j/j_R1.fa")], [str(self.directory / "rd1/j/j_R2.fa")])
+        seq, desc, confirmed, _ = self.S.join(left, right, files, 1000, str(self.directory / "w"), "bowtie2", 1)
+        self.assertTrue(seq.startswith(left) and seq.endswith(right))
+        self.assertLessEqual(abs(len(seq) - len(genome)), 20)
+        self.assertIn("gap estimate", desc)
+        self.assertTrue(confirmed)
+        # no reads at all: 100 N, not confirmed
+        self.tablet("rd1", "none")
+        none = ([str(self.directory / "rd1/none/none_R1.fa")], [str(self.directory / "rd1/none/none_R2.fa")])
+        seq, desc, confirmed, _ = self.S.join(left, right, none, 1000, str(self.directory / "w2"), "bowtie2", 1)
+        self.assertEqual((seq, confirmed), (left + "N" * 100 + right, False))
+
+    @unittest.skipUnless(BOWTIE2 and BLASTN, "bowtie2 or blastn not installed")
+    def test_contig_end_with_a_different_16s(self):
+        # The contig ends in the 16S's first 350 bp at ~87%, differences in
+        # clusters (as between copies of the gene): the ends are alike but do
+        # not overlap.
+        other = {"A": "C", "C": "G", "G": "T", "T": "A"}
+        diverged = "".join(other[b] if (i // 25) % 2 == 0 and i % 4 == 0 else b
+                           for i, b in enumerate(self.s16[:350]))
+        self.tablet("rd1/a___m1", "a___m1___c1", ("MAG_NNN_Marker", "N"))
+        (scaffold,) = self.place("Rd1", "m1", {"c1": self.seq(2000) + diverged}, blastn="blastn")["scaffolds"]
+        self.assertEqual(scaffold["warnings"], ["contig_end_16S_differs", "join_not_confirmed"])
+
+    def test_mag_written_with_its_scaffolds(self):
+        out = self.directory / "m1.fa"
+        records = [("c0", "c0 note", "AAAA"), ("c1", "c1", "CCCC")]
+        scaffolds = [{"id": "c1_with_a", "marker": "a", "round": "Rd1", "layout": "c1(+)|16S(+)",
+                      "contigs": ["c1"], "seq": "CCCCGGGG"}]
+        self.S.write_mag(out, records, scaffolds, [("b", "TTTT", "unplaced")])
+        self.assertEqual(out.read_text(),
+                         ">c0 note\nAAAA\n>c1_with_a 16S=a round=Rd1 layout=c1(+)|16S(+)\nCCCCGGGG\n"
+                         ">b placement=unplaced\nTTTT\n")
+
+
+class Reconstructed16STests(unittest.TestCase):
+    """markermag_16s_summary.py: the reconstructed 16S, linked or not."""
+
+    def test_all_long_and_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "in.fasta").write_text(">s1 x\n" + "A" * 1300 + "\n>s2\n" + "C" * 700 + "\n>s3\nGGGG\n")
+            (d / "in.gff").write_text(
+                "##gff-version 3\n"
+                "s1\tbarrnap:0.9\trRNA\t1\t1300\t0\t+\t.\tName=16S_rRNA;product=16S ribosomal RNA\n"
+                "s2\tbarrnap:0.9\trRNA\t2\t700\t0\t-\t.\tName=16S_rRNA;product=16S ribosomal RNA (partial);"
+                "note=aligned only 45 percent of the 16S ribosomal RNA\n")
+            script = load_script("markermag_16s_summary")
+            with working_directory(d), mock.patch("sys.stdout", io.StringIO()):
+                script.main(["--prefix", "S", "--fasta", "in.fasta", "--gff", "in.gff", "--min_len", "1200"])
+            self.assertEqual((d / "S_16S.fasta").read_text().count(">"), 3)
+            self.assertEqual([r.id for r in SeqIO.parse(d / "S_16S_min1200bp.fasta", "fasta")], ["s1"])
+            rows = [line.split("\t") for line in (d / "S_16S.tsv").read_text().splitlines()]
+            self.assertEqual(rows[1], ["s1", "1300", "yes", "1-1300(+)", "16S ribosomal RNA", "-"])
+            self.assertEqual(rows[2][:4], ["s2", "700", "no", "2-700(-)"])
+            self.assertEqual(rows[3][3], "none")
+
 
 if __name__ == "__main__":
     unittest.main()

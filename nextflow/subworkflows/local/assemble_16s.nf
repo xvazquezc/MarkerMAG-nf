@@ -17,6 +17,7 @@
 //
 // Emits:
 //   seqs_16s    : [meta, polished_fasta]
+//   barrnap     : [meta, [barrnap gff, log]] of the polished 16S
 
 include { MATAM_FILTER   } from '../../modules/local/matam_filter/main'
 include { MATAM_MAP_16S  } from '../../modules/local/matam_map_16s/main'
@@ -89,4 +90,5 @@ workflow ASSEMBLE_16S {
 
     emit:
     seqs_16s = POLISH_16S.out.polished   // [meta, polished_fasta]
+    barrnap  = POLISH_16S.out.barrnap    // [meta, [gff, log]] (optional)
 }

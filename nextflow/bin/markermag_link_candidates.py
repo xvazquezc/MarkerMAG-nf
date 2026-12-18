@@ -28,10 +28,38 @@ directory and writes, next to them:
   <prefix>_16S_linked.fasta         the linked 16S
   <prefix>_16S_near_miss.fasta      the 16S with candidates but no linkage
                                     (near_miss and failed_QC_only)
+  <prefix>_16S_scaffolds.tsv        every linkage's placement: the scaffold(s)
+                                    joining the 16S to the contig(s) its
+                                    linking reads reach, how each join was
+                                    made, and whether it is trusted
+  <prefix>_MAGs_with_16S/all/       every linked MAG, each scaffold in place of
+                                    the contig(s) it holds; a 16S that could
+                                    not be placed is added as a record of its
+                                    own (placement unplaced or
+                                    conflict_with_MAG_16S)
+  <prefix>_MAGs_with_16S/trusted/   the MAGs with a trusted linkage, with only
+                                    those linkages' scaffolds
+
+Placements (markermag_scaffold_16s.py; with --vis_rd1/--vis_rd2 and the MAGs):
+  scaffolded               the 16S joined to the contig(s): one, one at each
+                           16S end, or a copy of the 16S on each contig at the
+                           same 16S end (several rRNA operons)
+  already_in_MAG           link's reads are inside the 16S and a contig, and
+                           the MAG's own 16S is the linked one (at least
+                           100 - --max_16s_div % identical): no change
+  conflict_with_MAG_16S    the same, but the MAG's own 16S is a different one
+  unplaced                 no join, and the MAG has no 16S of its own
+A linkage is trusted when it has no warning and is scaffolded or
+already_in_MAG.
 
 Warnings:
   multi_MAG(n)             the 16S matches n >= 2 MAGs: candidates that passed
                            the read checks (any round), whatever was linked
+  contig_end_16S_differs   link removed a 16S from the end of the joined contig
+                           that is not the linked 16S (left out of the
+                           scaffold)
+  join_not_confirmed       a join with no overlap, no reads across it and too
+                           few read pairs to size the gap (100 N)
   divergent_from_MAG_16S   the linked MAG has a 16S of its own (barrnap, at
                            least --own_16s_min_len bp) on a contig of at least
                            --own_16s_min_ctg_len bp, and the linked 16S is less
@@ -55,6 +83,9 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markermag_scaffold_16s as S  # noqa: E402
 
 GNM_TO_CTG = '___C___'
 
@@ -208,6 +239,19 @@ def main(argv=None):
                         help="shortest contig whose 16S is taken as the MAG's own for the "
                              'divergence warning (default: 10000; a full rRNA operon is ~5 kb)')
     parser.add_argument('--blastn', default='blastn', help='blastn executable (default: blastn)')
+    parser.add_argument('--vis_rd1', help="link's <prefix>_linkage_visualization_rd1 folder (the "
+                                          'linking reads of each linkage): with the MAGs, the 16S '
+                                          'are joined to their contigs')
+    parser.add_argument('--vis_rd2', help="link's <prefix>_linkage_visualization_rd2 folder")
+    parser.add_argument('--sam_16s', help="link's reads-to-16S alignment "
+                                          '(<prefix>_rd1_wd/<prefix>_input_reads_to_16S_sorted.sam): '
+                                          'the library insert size, to size gaps')
+    parser.add_argument('--insert_size', type=int, default=0,
+                        help='library insert size (bp) instead of the one from --sam_16s '
+                             '(default: from --sam_16s, else %d)' % S.DEFAULT_INSERT)
+    parser.add_argument('--bowtie2', default='bowtie2', help='bowtie2 executable (default: bowtie2; '
+                                                             'bowtie2-build next to it)')
+    parser.add_argument('--threads', type=int, default=1, help='bowtie2 threads (default: 1)')
     parser.add_argument('--out_prefix', default=None, help='output prefix (default: --prefix)')
     args = parser.parse_args(argv)
     p, wd = args.prefix, args.wd
@@ -221,6 +265,13 @@ def main(argv=None):
         args.stats_combined = args.stats_combined or os.path.join(rd1_wd, '%s_stats_combined.txt' % p)
         args.linkages_qc = args.linkages_qc or os.path.join(rd1_wd, '%s_linkages_QC.txt' % p)
         args.gapfilling = args.gapfilling or os.path.join(wd, '%s_rd2_wd' % p, 'stats_GapFilling_gnm.txt')
+        for rnd in ('rd1', 'rd2'):
+            vis = os.path.join(wd, '%s_linkage_visualization_%s' % (p, rnd))
+            if not getattr(args, 'vis_' + rnd) and os.path.isdir(vis):
+                setattr(args, 'vis_' + rnd, vis)
+        sam = os.path.join(rd1_wd, '%s_input_reads_to_16S_sorted.sam' % p)
+        if not args.sam_16s and os.path.isfile(sam):
+            args.sam_16s = sam
         input_mags = os.path.join(rd1_wd, 'input_MAGs')
         if not args.mag_gff and os.path.isfile(os.path.join(input_mags, 'combined_barrnap.gff')):
             args.mag_gff = os.path.join(input_mags, 'combined_barrnap.gff')
@@ -247,6 +298,7 @@ def main(argv=None):
     for (marker, mag) in linked:
         linked_mags_of_16s[marker].add(mag)
         linked_16s_of_mag[mag].add(marker)
+    linked_mag_set = {mag for (_, mag) in linked}
 
     def status_of(marker, mag, reads, rnd):
         if linked.get((marker, mag), (None, None))[1] == rnd:
@@ -296,7 +348,7 @@ def main(argv=None):
             linked_fa = os.path.join(workdir, 'linked_16S.fasta')
             gene_info = {}
             wanted = {mag: {g[0] for g in mag_genes[mag]}
-                      for mag in linked_16s_of_mag if mag_genes.get(mag)}
+                      for mag in linked_mag_set if mag_genes.get(mag)}
             contigs = mag_contigs(wanted, args.mag_dir, args.mag_ext, args.mag_fasta)
             with open(own_fa, 'w') as handle:
                 for mag in sorted(wanted):
@@ -339,6 +391,58 @@ def main(argv=None):
         return '', ("divergent from the MAG's 16S, which is only on contigs under %d bp "
                     '(may be misbinned)' % args.own_16s_min_ctg_len)
 
+    # Each linkage's 16S joined to its contig(s), and the MAGs with them.
+    placed = {}   # (16S, MAG) -> {'placement', 'scaffolds', 'note', 'warnings', 'trusted'}
+    scaffolding = bool((args.vis_rd1 or args.vis_rd2) and (args.mag_dir or args.mag_fasta))
+    mag_ext = args.mag_ext if args.mag_dir else 'fasta'
+    if scaffolding:
+        if args.insert_size:
+            insert, insert_from = args.insert_size, 'given'
+        else:
+            found = S.insert_size(args.sam_16s) if args.sam_16s and os.path.isfile(args.sam_16s) else None
+            insert, insert_from = (found[0], 'median of %d pairs' % found[1]) if found else (
+                S.DEFAULT_INSERT, 'default: no reads-to-16S pairs')
+        print('%s: library insert size %d bp (%s)' % (p, insert, insert_from))
+        calls = S.read_16s_calls(args.mag_gff) if args.mag_gff else {}
+        mag_records = {}
+        for mag in sorted(linked_mag_set):
+            if args.mag_dir:
+                mag_records[mag] = S.read_fasta(os.path.join(args.mag_dir, '%s.%s' % (mag, args.mag_ext)))
+        if args.mag_fasta:
+            for name, header, seq in S.read_fasta(args.mag_fasta):
+                mag, sep, contig = name.partition(GNM_TO_CTG)
+                if sep and mag in linked_mag_set:
+                    mag_records.setdefault(mag, []).append((contig, contig, seq))
+        with tempfile.TemporaryDirectory(dir='.') as workdir:
+            for n, ((marker, mag), (reads, rnd)) in enumerate(sorted(linked.items())):
+                contig_seqs = {name: seq for name, _, seq in mag_records.get(mag, [])}
+                try:
+                    result = S.place(marker, mag, rnd, seq_16s[marker], contig_seqs, calls, args.vis_rd1,
+                                     args.vis_rd2, insert, os.path.join(workdir, 'linkage%d' % n),
+                                     args.bowtie2, args.threads, args.blastn)
+                except KeyError as error:   # a contig link named is not in the MAG
+                    result = {'scaffolds': [], 'contigs': {}, 'note': str(error).strip('"\'')}
+                info = own.get((marker, mag))
+                placement = S.placement(result, info['pid'] if info else None, min_iden)
+                for i, sc in enumerate(result['scaffolds']):
+                    sc.update(id=S.scaffold_id(sc['contigs'], marker), marker=marker, round=rnd)
+                warnings = sorted({w for sc in result['scaffolds'] for w in sc['warnings']})
+                note = result['note']
+                if placement in ('already_in_MAG', 'conflict_with_MAG_16S'):
+                    note = "; ".join(x for x in (note, "MAG's own 16S %s (%.1f%% identical)" % (
+                        info['gene'], info['pid'])) if x)
+                placed[(marker, mag)] = {'placement': placement, 'scaffolds': result['scaffolds'],
+                                         'note': note, 'warnings': warnings, 'contigs': result['contigs']}
+
+    def linkage_warnings(marker, mag):
+        warnings = [w for w in (multi_mag_warning(marker), own_warning(marker, mag)[0]) if w]
+        return warnings + placed.get((marker, mag), {}).get('warnings', [])
+
+    def trusted(marker, mag):
+        info = placed.get((marker, mag))
+        return bool(info and info['placement'] in ('scaffolded', 'already_in_MAG')
+                    and not linkage_warnings(marker, mag))
+
     with open('%s_linkage_candidates.tsv' % out, 'w') as handle:
         handle.write('16S\tMAG\tRound\tReads\tStatus\tMAG(s)_linked_to_16S\t16S_linked_to_MAG\n')
         for marker, mag, rnd, reads, status in candidates:
@@ -351,26 +455,31 @@ def main(argv=None):
     with open('%s_linkage_warnings.tsv' % out, 'w') as handle:
         handle.write('16S\tMAG\tRound\tReads\tMAGs_matching_16S\tOther_MAGs(reads,round,status)\t'
                      'MAG_own_16S\tMAG_own_16S_contig_len\tIdentity_to_MAG_own_16S(aligned_bp)\t'
-                     'Warnings\tNote\n')
+                     'Warnings\tPlacement\tScaffolds\tTrusted\tNote\n')
         for (marker, mag), (reads, rnd) in sorted(linked.items(), key=lambda x: (x[0][1], x[0][0])):
             others = [c for c in matching.get(marker, []) if c[1] != mag]
             info = own.get((marker, mag))
-            warning, note = own_warning(marker, mag)
-            warnings = [w for w in (multi_mag_warning(marker), warning) if w]
+            note = own_warning(marker, mag)[1]
+            warnings = linkage_warnings(marker, mag)
             for w in warnings:
                 warned[w.split('(')[0]] += 1
-            handle.write('%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n' % (
+            pl = placed.get((marker, mag))
+            handle.write('%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' % (
                 marker, mag, rnd, reads, len(matching.get(marker, [])),
                 ','.join('%s(%d,%s,%s)' % (c[1], c[3], c[2], c[4]) for c in others) or '-',
                 info['gene'] if info else '-', info['ctg_len'] if info else '-',
                 ('%.1f(%d)' % (info['pid'], info['aln']) if info['pid'] else 'no_alignment') if info else '-',
-                ','.join(warnings) or '-', note or '-'))
+                ','.join(warnings) or '-',
+                pl['placement'] if pl else '-',
+                ','.join(sc['id'] for sc in pl['scaffolds']) or '-' if pl else '-',
+                ('yes' if trusted(marker, mag) else 'no') if pl else '-',
+                '; '.join(x for x in (note, pl['note'] if pl else '') if x) or '-'))
 
     statuses = {}
     with open('%s_16S_status.tsv' % out, 'w') as handle:
         handle.write('16S\tLength\tPassed_length_filter\tStatus\tLinked_MAG\t'
                      'Best_candidate_MAG\tBest_candidate_reads\tBest_candidate_round\t'
-                     'Best_candidate_status\tCandidate_MAGs\tMAGs_matching\tWarnings\n')
+                     'Best_candidate_status\tCandidate_MAGs\tMAGs_matching\tWarnings\tPlacement\tTrusted\n')
         for name, _, seq in all_16s:
             cands = by_16s.get(name, [])
             passed_qc = [c for c in cands if c[4] != 'failed_QC']
@@ -387,14 +496,18 @@ def main(argv=None):
             statuses[name] = status
             best = (passed_qc or cands or [None])[0]
             warnings = [multi_mag_warning(name)] if multi_mag_warning(name) else []
-            warnings += sorted({own_warning(name, m)[0] for m in linked_mags_of_16s[name]} - {''})
-            handle.write('%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n' % (
+            warnings += sorted({w for m in linked_mags_of_16s[name] for w in linkage_warnings(name, m)}
+                               - set(warnings))
+            mags = sorted(m for m in linked_mags_of_16s[name] if (name, m) in placed)
+            handle.write('%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n' % (
                 name, len(seq), 'yes' if name in passed_length else 'no', status,
                 ','.join(sorted(linked_mags_of_16s[name])) or '-',
                 best[1] if best else '-', best[3] if best else '-',
                 best[2] if best else '-', best[4] if best else '-',
                 len({c[1] for c in cands}), len(matching.get(name, [])),
-                ','.join(warnings) or '-'))
+                ','.join(warnings) or '-',
+                ','.join('%s:%s' % (m, placed[(name, m)]['placement']) for m in mags) or '-',
+                ','.join('%s:%s' % (m, 'yes' if trusted(name, m) else 'no') for m in mags) or '-'))
 
     with open('%s_16S_linked.fasta' % out, 'w') as linked_out, \
             open('%s_16S_near_miss.fasta' % out, 'w') as near_out:
@@ -410,6 +523,61 @@ def main(argv=None):
                 best = (passed_qc or cands)[0]
                 near_out.write('>%s status=%s best=%s(%d,%s,%s) candidates=%d\n%s\n' % (
                     name, status, best[1], best[3], best[2], best[4], len({c[1] for c in cands}), seq))
+
+    # The MAGs with their 16S: all linkages, and the trusted ones only.
+    if scaffolding:
+        rows = []
+        for kind in ('all', 'trusted'):
+            folder = '%s_MAGs_with_16S/%s' % (out, kind)
+            os.makedirs(folder, exist_ok=True)
+            for mag in sorted(linked_mag_set):
+                keys = sorted(((m, mag) for m in linked_16s_of_mag[mag]),
+                              key=lambda k: (-linked[k][0], k[0]))
+                if kind == 'trusted':
+                    keys = [k for k in keys if trusted(*k)]
+                if not keys or mag not in mag_records:
+                    continue
+                scaffolds, unplaced, used = [], [], set()
+                for key in keys:
+                    pl = placed[key]
+                    for sc in pl['scaffolds']:
+                        clash = used & set(sc['contigs'])
+                        sc.setdefault('written', '')
+                        if clash:
+                            sc['written'] = 'not written: %s already in a scaffold of a 16S with more reads' % (
+                                ','.join(sorted(clash)))
+                            continue
+                        used.update(sc['contigs'])
+                        scaffolds.append(sc)
+                    if pl['placement'] in ('unplaced', 'conflict_with_MAG_16S'):
+                        unplaced.append((key[0], seq_16s[key[0]], pl['placement']))
+                S.write_mag(os.path.join(folder, '%s.%s' % (mag, mag_ext)), mag_records[mag], scaffolds, unplaced)
+        with open('%s_16S_scaffolds.tsv' % out, 'w') as handle:
+            handle.write('MAG\t16S\tRound\tReads\tPlacement\tScaffold\tScaffold_length\tContigs\t'
+                         'Layout\tJoins\tWarnings\tTrusted\tNote\n')
+            for (marker, mag), (reads, rnd) in sorted(linked.items(), key=lambda x: (x[0][1], x[0][0])):
+                pl = placed[(marker, mag)]
+                warnings = ','.join(linkage_warnings(marker, mag)) or '-'
+                trust = 'yes' if trusted(marker, mag) else 'no'
+                link_ends = ','.join('%s(%s)' % (c, 'reads in the middle' if not e else
+                                                 '16S %s end, %s end' % (e.get('Marker', '?'),
+                                                                         'contig' if 'MAG' in e else 'mini'))
+                                     for c, e in sorted(pl['contigs'].items()))
+                if not pl['scaffolds']:
+                    handle.write('%s\t%s\t%s\t%d\t%s\t-\t-\t%s\t-\t-\t%s\t%s\t%s\n' % (
+                        mag, marker, rnd, reads, pl['placement'], link_ends or '-', warnings, trust,
+                        pl['note'] or '-'))
+                for sc in pl['scaffolds']:
+                    note = '; '.join(x for x in sc['notes'] + [sc.get('written', ''), pl['note']] if x)
+                    handle.write('%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n' % (
+                        mag, marker, rnd, reads, pl['placement'], sc['id'], len(sc['seq']),
+                        ','.join(sc['contigs']), sc['layout'], ' | '.join(sc['joins']),
+                        warnings, trust, note or '-'))
+        n_place = defaultdict(int)
+        for pl in placed.values():
+            n_place[pl['placement']] += 1
+        print('%s: placements: %s; trusted %d' % (p, ', '.join('%s %d' % (k, n_place[k]) for k in sorted(n_place)),
+                                                 sum(1 for k in placed if trusted(*k))))
 
     counts = defaultdict(int)
     for s in statuses.values():

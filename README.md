@@ -344,6 +344,10 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
   clustering (`<sample>_assembled_16S_combined.fasta`).
 + `uclust_16s/`: clustered 16S FASTA, VSEARCH `.uc` table, and membership table.
 + `polish_16s/`: Barrnap-polished 16S FASTA, with Barrnap's `.gff` and log.
++ `16S/`: the reconstructed 16S, linked or not: all of them
+  (`<sample>_16S.fasta`), those of at least `--min_16s_len` bp, which link
+  uses (`<sample>_16S_min<N>bp.fasta`), and a table of their lengths and
+  barrnap calls (`<sample>_16S.tsv`). Also with `--reconstruct_only`.
 + `link_16s/<sample>_MarkerMAG_wd/`: MarkerMAG link's outputs: the linkages
   by genome and by contig, the 16S before and after the length filter
   (`*_all.fasta`, `*_min<N>bp.fasta`), the log, the linkage plots
@@ -379,6 +383,43 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
       ~5 kb), and the linked 16S is less than 100 - `--max_16s_div` %
       identical to it (or does not align over half of it). A MAG's 16S on a
       shorter contig, which may be misbinned, gives only a note.
+    + `contig_end_16S_differs`: the contig end the 16S joins holds part of
+      a different 16S (alike, but not overlapping: another copy of the gene,
+      or link removed a 16S there that is not the linked one).
+    + `join_not_confirmed`: no overlap, reads across the join or pairs to
+      size the gap: the 16S is joined with 100 N.
+    and the linkage's placement and whether it is trusted (below).
+  + `<sample>_16S_status.tsv` and `<sample>_linkage_warnings.tsv` also give
+    each linkage's `Placement` and `Trusted`.
+  + `<sample>_16S_scaffolds.tsv`: every linkage (multi-MAG and divergent
+    ones too) and where its 16S went:
+    + `scaffolded`: joined to the contig(s) link found it on, at the contig
+      end link's reads point to: the 16S and contig joined by their overlap,
+      by the reads across the join (consensus of their clipped parts), or by
+      N (as many as the read pairs give, or 100 if none). A 16S linked to
+      contigs at both of its ends joins them (contig-16S-contig) if there is
+      one contig at each end; contigs that share an end each get a copy of
+      the 16S. Round 2 puts link's mini-assembly between the contig and the
+      16S. A 16S part link removed from a contig end (within 100 bp of it)
+      is put back if it overlaps the linked 16S.
+    + `already_in_MAG`: the linking reads are inside the contig (no end
+      to join), and the MAG's own 16S is the linked one (within
+      `--max_16s_div`): the MAG is kept as it is.
+    + `conflict_with_MAG_16S`: as above, but the MAG's own 16S differs.
+    + `unplaced`: no contig to join it to.
+    With the scaffold's name (`<contig>_with_<16S>[_with_<contig>]`),
+    length, contigs, layout (pieces and strands), how each join was made,
+    the warnings and whether the linkage is trusted: no warnings at all, and
+    scaffolded or already in the MAG.
+  + `<sample>_MAGs_with_16S/all/`: each MAG with a linked 16S, its contigs
+    replaced by their scaffolds (the scaffold's header gives the 16S, round
+    and layout; the other records are as they were). A 16S not scaffolded
+    (`conflict_with_MAG_16S`, `unplaced`) is added as a record of its own.
+    A MAG with several 16S gets the scaffolds by linking reads, the most
+    first; a later one on a contig already used is left out (see the
+    table's `Note`).
+  + `<sample>_MAGs_with_16S/trusted/`: the MAGs with trusted linkages only,
+    with those scaffolds only.
   + `<sample>_16S_linked.fasta` and `<sample>_16S_near_miss.fasta` (the 16S
     with candidates but no linkage; the best candidate is in the header).
 + `get_cp_num/`: copy number of the linked 16S (unless `--skip_cp_num`),

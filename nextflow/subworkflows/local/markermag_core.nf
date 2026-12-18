@@ -31,8 +31,10 @@ workflow MARKERMAG_CORE {
     //
     // Every candidate linkage and what became of it, with the linked and
     // near-miss 16S and warnings (16S matching several MAGs, 16S divergent
-    // from the MAG's own). all_16s, round 2 and the MAGs' barrnap calls may
-    // be missing: given as [].
+    // from the MAG's own), and each linked 16S joined to its contig(s) (from
+    // link's Tablet folders, gaps sized with the insert size of the
+    // reads-to-16S alignment). all_16s, round 2, the MAGs' barrnap calls and
+    // the Tablet folders may be missing: given as [].
     //
     ch_candidates = LINK_16S.out.linkages_gnm
         .join( LINK_16S.out.qc_16s, by: 0 )
@@ -40,12 +42,14 @@ workflow MARKERMAG_CORE {
         .join( LINK_16S.out.all_16s, by: 0, remainder: true )
         .join( LINK_16S.out.candidates_rd2, by: 0, remainder: true )
         .join( LINK_16S.out.mag_barrnap, by: 0, remainder: true )
+        .join( LINK_16S.out.visualization, by: 0, remainder: true )
         .filter { row -> row[1] != null }
+        .join( LINK_16S.out.sam_16s, by: 0 )
         .join( ch_samples, by: 0 )
         .map { meta, linkages, qc_16s, stats_combined, linkages_qc, all_16s, gapfilling, mag_barrnap,
-               _r1, _r2, mag_dir, mag_ext, _marker ->
+               visualization, sam_16s, _r1, _r2, mag_dir, mag_ext, _marker ->
             tuple(meta, linkages, qc_16s, all_16s ?: [], stats_combined, linkages_qc, gapfilling ?: [],
-                  mag_barrnap ?: [], mag_dir, mag_ext)
+                  mag_barrnap ?: [], mag_dir, mag_ext, visualization ?: [], sam_16s)
         }
 
     LINK_CANDIDATES ( ch_candidates )

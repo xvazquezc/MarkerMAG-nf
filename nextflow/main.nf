@@ -8,6 +8,7 @@ include { MARKERMAG_CORE } from './subworkflows/local/markermag_core'
 // ── Standalone modules (used in direct paths) ──────────────────────────────────
 include { UCLUST_16S   } from './modules/local/uclust_16s/main'
 include { POLISH_16S   } from './modules/local/polish_16s/main'
+include { RECONSTRUCTED_16S } from './modules/local/reconstructed_16s/main'
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Help
@@ -84,7 +85,7 @@ def help_message() {
       --aln_pct        Min read alignment percentage (%)                 [default: ${params.aln_pct}]
                        (tool default: 35)
 
-    ── Linkage warnings (LINK_CANDIDATES) ────────────────────────────────────────
+    ── Linkage warnings, 16S scaffolds (LINK_CANDIDATES) ─────────────────────────
       --own_16s_min_ctg_len  Min contig length (bp) for a MAG's own 16S  [default: ${params.own_16s_min_ctg_len}]
                        to flag a linked 16S divergent from it (beyond --max_16s_div);
                        on shorter contigs (may be misbinned) only a note
@@ -325,12 +326,25 @@ workflow {
         )
 
         ch_matam_16s_ready = ASSEMBLE_16S.out.seqs_16s
+        ch_matam_barrnap   = ASSEMBLE_16S.out.barrnap
     } else {
         ch_matam_16s_ready = Channel.empty()
+        ch_matam_barrnap   = channel.empty()
     }
 
     // ── Merge both paths into a single 16S channel ──────────────────────────
     ch_16s_ready = ch_provided_16s_ready.mix( ch_matam_16s_ready )
+
+    // ── The reconstructed 16S, linked or not (<outdir>/<sample>/16S) ────────
+    RECONSTRUCTED_16S (
+        ch_16s_ready
+            .join( POLISH_16S.out.barrnap.mix( ch_matam_barrnap ), by: 0, remainder: true )
+            .filter { row -> row[1] != null }
+            .map { meta, polished, barrnap ->
+                def files = barrnap == null ? [] : (barrnap instanceof List ? barrnap : [barrnap])
+                tuple(meta, polished, files.find { f -> f.name.endsWith('.gff') } ?: [])
+            }
+    )
 
     if ( !Flags.get(params, 'reconstruct_only') ) {
         // ── Reconstruct full sample tuples for MARKERMAG_CORE ───────────────
