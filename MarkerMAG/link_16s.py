@@ -41,7 +41,9 @@ from MarkerMAG.read_pairing import (
     describe_mate_separator,
     detect_mate_separator,
     extract_reads_by_pair_id,
+    open_sequences,
     sam_read_id_and_mate,
+    sequence_format_of,
     split_sam_by_pair,
     with_end_record,
 )
@@ -631,7 +633,25 @@ def SeqIO_convert_worker(argument_list):
     file_in_fmt     = argument_list[1]
     file_out        = argument_list[2]
     file_out_fmt    = argument_list[3]
-    SeqIO.convert(file_in, file_in_fmt, file_out, file_out_fmt)
+    # Plain FASTA, gzipped input or not. Each read keeps its ID (the first
+    # word) as it is; the comment after it (e.g. Illumina's 1:N:0:<index>) is
+    # left out of this working copy: nothing in link reads it (bowtie2 drops
+    # it too) and it would make the copy (~300 GB for a full sample) larger.
+    from Bio.SeqIO.QualityIO import FastqGeneralIterator
+    from Bio.SeqIO.FastaIO import SimpleFastaParser
+    parser = FastqGeneralIterator if file_in_fmt == 'fastq' else SimpleFastaParser
+    with open_sequences(file_in) as handle_in, open(file_out, 'w') as handle_out:
+        for record in parser(handle_in):
+            title, seq = record[0], record[1]
+            handle_out.write('>%s\n%s\n' % (title.split(None, 1)[0] if title else title, seq))
+
+
+def reads_basename(path):
+    """File name without .gz and the sequence extension: Heavy-R1.trim.fastq.gz -> Heavy-R1.trim."""
+    name = os.path.basename(path)
+    if name.lower().endswith('.gz'):
+        name = name[:-3]
+    return os.path.splitext(name)[0]
 
 
 def get_max_clp_and_index(r1_cigar_list, r2_cigar_list):
@@ -2367,21 +2387,31 @@ def link_16s(args, config_dict):
 
     ############################################## check input reads format (convert fq to fa) ############################################
 
-    r1_path, r1_basename, r1_ext = sep_path_basename_ext(reads_file_r1)
-    r2_path, r2_basename, r2_ext = sep_path_basename_ext(reads_file_r2)
+    # The format comes from the content, not the name (Heavy-R1.trim.fastq.gz
+    # ends in .gz). link reads the reads as plain FASTA (bowtie2 -f, its own
+    # parsers): FASTQ and gzipped FASTA get a plain FASTA copy, read IDs
+    # unchanged.
+    r1_format = sequence_format_of(reads_file_r1)
+    r2_format = sequence_format_of(reads_file_r2)
+    if r1_format != r2_format:
+        report_and_log(('R1 is %s and R2 is %s: both have to be in the same format, program exited!' % (r1_format, r2_format)), pwd_log_file, keep_quiet)
+        exit()
 
     reads_file_r1_fasta = reads_file_r1
     reads_file_r2_fasta = reads_file_r2
-    if ('q' in r1_ext) and ('q' in r2_ext):
-        reads_file_r1_fasta = '%s/%s.fasta' % (tmp_dir, r1_basename)
-        reads_file_r2_fasta = '%s/%s.fasta' % (tmp_dir, r2_basename)
+    gzipped = any(f.lower().endswith('.gz') for f in (reads_file_r1, reads_file_r2))
+    if r1_format == 'fastq' or gzipped:
+        reads_file_r1_fasta = '%s/%s.fasta' % (tmp_dir, reads_basename(reads_file_r1))
+        reads_file_r2_fasta = '%s/%s.fasta' % (tmp_dir, reads_basename(reads_file_r2))
+        if reads_file_r1_fasta == reads_file_r2_fasta:
+            reads_file_r2_fasta = '%s/%s_R2.fasta' % (tmp_dir, reads_basename(reads_file_r2))
 
         num_threads_SeqIO_convert_worker = 1
         if num_threads >= 2:
             num_threads_SeqIO_convert_worker = 2
 
         pool = mp.Pool(processes=num_threads_SeqIO_convert_worker)
-        pool.map(SeqIO_convert_worker, [[reads_file_r1, 'fastq', reads_file_r1_fasta, 'fasta-2line'], [reads_file_r2, 'fastq', reads_file_r2_fasta, 'fasta-2line']])
+        pool.map(SeqIO_convert_worker, [[reads_file_r1, r1_format, reads_file_r1_fasta, 'fasta-2line'], [reads_file_r2, r2_format, reads_file_r2_fasta, 'fasta-2line']])
         pool.close()
         pool.join()
 

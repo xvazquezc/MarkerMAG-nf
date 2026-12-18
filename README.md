@@ -164,7 +164,7 @@ where Nextflow is launched.
 | Column | Description |
 |:---|:---|
 | `sample` | Unique sample identifier |
-| `r1` | Forward reads; optional in `--reconstruct_only` mode when extracted 16S reads or `16s_fasta` are supplied |
+| `r1` | Forward reads (FASTQ or FASTA, gzipped or not); optional in `--reconstruct_only` mode when extracted 16S reads or `16s_fasta` are supplied |
 | `r2` | Reverse reads; required under the same conditions as `r1` |
 | `mag_dir` | Directory containing the sample's MAG files; optional in `--reconstruct_only` mode |
 | `mag_ext` | MAG filename extension without the leading dot, such as `fa` |

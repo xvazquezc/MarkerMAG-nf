@@ -938,7 +938,7 @@ class TmpDirTests(unittest.TestCase):
                 self.assertIn("-T %s", line, module)
                 self.assertIn("sort_tmp_prefix(tmp_dir,", line, module)
         link = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
-        self.assertIn("reads_file_r1_fasta = '%s/%s.fasta' % (tmp_dir, r1_basename)", link)
+        self.assertIn("reads_file_r1_fasta = '%s/%s.fasta' % (tmp_dir, reads_basename(reads_file_r1))", link)
         self.assertIn("arg_for_cn['tmp_dir']                = tmp_dir", link)
 
 
@@ -1008,6 +1008,31 @@ class ReadFormatTests(unittest.TestCase):
         link = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
         self.assertIn("arg_for_cn['r1']                     = reads_file_r1_fasta", link)
         self.assertIn("arg_for_cn['r2']                     = reads_file_r2_fasta", link)
+
+    def test_link_converts_gzipped_reads_to_plain_fasta(self):
+        # link went by the extension: Heavy-R1.trim.fastq.gz ends in .gz, so
+        # the gzipped FASTQ went to bowtie2 -f and link's FASTA parsers.
+        link_16s = importlib.import_module("MarkerMAG.link_16s")
+        self.assertEqual(link_16s.reads_basename("/x/Heavy-R1.trim.fastq.gz"), "Heavy-R1.trim")
+        self.assertEqual(link_16s.reads_basename("Heavy_R1.fastq"), "Heavy_R1")
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            for name, fmt in (("reads.fastq.gz", "fastq"), ("reads.fa.gz", "fasta")):
+                with self.subTest(name=name):
+                    reads = directory / name
+                    with gzip.open(reads, "wt") as handle:
+                        if fmt == "fastq":
+                            handle.write("@LH00196:371:8:1101:43425:1048 1:N:0:AACC+AACA\nACGT\n+\nIIII\n")
+                        else:
+                            handle.write(">LH00196:371:8:1101:43425:1048 1:N:0:AACC+AACA\nACGT\n")
+                    out = directory / "out.fasta"
+                    link_16s.SeqIO_convert_worker([str(reads), PAIRING.sequence_format_of(reads),
+                                                   str(out), "fasta-2line"])
+                    # read ID unchanged; the comment is left out of the copy
+                    self.assertEqual(out.read_text(), ">LH00196:371:8:1101:43425:1048\nACGT\n")
+        link = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
+        self.assertIn("r1_format = sequence_format_of(reads_file_r1)", link)
+        self.assertIn("if r1_format == 'fastq' or gzipped:", link)
 
 
 FAKE_BARRNAP ="""#!/usr/bin/env python3
