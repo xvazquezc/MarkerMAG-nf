@@ -1,5 +1,6 @@
 .idea
 .vscode/
+.conda/
 __pycache__/
 *.py[cod]
 .DS_Store
