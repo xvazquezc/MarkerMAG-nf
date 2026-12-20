@@ -61,7 +61,8 @@ def help_message() {
                        (MATAM_FILTER; ~18 h at 16 for 750 M read pairs)
                        (tool default: 1; MATAM scales well to ~8–16)
       --matam_mem_mb   MATAM --max_memory (MB); jobs request this       [default: ${params.matam_mem_mb}]
-                       + 4 GB per attempt (tool default: 10000)
+                       + 4 GB per attempt, MATAM_FILTER twice that
+                       (tool default: 10000)
       --skip_matam     Disable MATAM; all samples must provide 16s_fasta [default: ${params.skip_matam}]
       --matam_executable
                        MATAM fork executable                            [default:

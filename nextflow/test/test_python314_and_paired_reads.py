@@ -154,6 +154,37 @@ CASAVA_R1 = [f"{read_id} 1:N:0:ACGT" for read_id in CASAVA_IDS]
 CASAVA_R2 = [f"{read_id} 2:N:0:ACGT" for read_id in CASAVA_IDS]
 
 
+class MatamExitStatusTests(unittest.TestCase):
+    """A MATAM killed for memory must make the task exit 137, which Nextflow
+    retries with more memory; MATAM_FILTER exited 1 instead (2026-12-18)."""
+
+    def run_wrapper(self, script, fake_body, extra):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            fake = directory / "fake_matam.sh"
+            fake.write_text("#!/bin/sh\n" + fake_body + "\n")
+            fake.chmod(0o755)
+            for mate in (1, 2):
+                write_fastq(directory / f"r{mate}.fastq", [f"a/{mate}"])
+            command = [sys.executable, str(REPOSITORY / "nextflow" / "bin" / script),
+                       "--prefix", "S", "--matam_db", "/db/SILVA", "--cpu", "1",
+                       "--mem_mb", "1000", "--matam", str(fake), *extra]
+            return subprocess.run(command, cwd=directory, capture_output=True).returncode
+
+    def test_killed_matam_exits_137_other_failures_keep_their_status(self):
+        wrappers = {
+            "markermag_matam_filter.py": ["--r1", "r1.fastq", "--r2", "r2.fastq"],
+            "markermag_matam_assemble_pct.py": ["--forward", "r1.fastq", "--reverse", "r2.fastq",
+                                                "--pct", "100"],
+        }
+        for script, extra in wrappers.items():
+            for body, status in (("kill -9 $$", 137),     # MATAM itself killed
+                                 ("exit 137", 137),       # MATAM passing on a killed tool
+                                 ("exit 2", 2)):
+                with self.subTest(script=script, body=body):
+                    self.assertEqual(self.run_wrapper(script, body, extra), status)
+
+
 class FilterOutputTests(unittest.TestCase):
     def test_finds_matam_selected_read_pair(self):
         for find in (FILTER.find_filtered_pair, MATAM_16S.find_filtered_pair):

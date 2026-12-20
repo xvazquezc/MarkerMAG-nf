@@ -4,8 +4,8 @@
 // read mapping from them instead of mapping again (params.matam_map_once).
 //
 // It maps every raw read, so it has its own label (process_matam_filter:
-// params.matam_filter_threads CPUs, 48 h); the memory is that of the other
-// MATAM jobs (matam_mem_mb plus 4 GB per attempt).
+// params.matam_filter_threads CPUs, 48 h) and twice the memory of the other
+// MATAM jobs (2 x (matam_mem_mb plus 4 GB per attempt)).
 
 process MATAM_FILTER {
     tag   "${meta.id}"

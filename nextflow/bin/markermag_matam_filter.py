@@ -20,6 +20,15 @@ import argparse
 import subprocess
 
 
+def exit_status(returncode):
+    """The status to exit with for MATAM's return code: killed by signal N
+    (subprocess gives -N) is 128 + N, as the shell reports it (137: SIGKILL,
+    e.g. out of memory), so Nextflow retries the task with more memory."""
+    if returncode < 0:
+        return 128 - returncode
+    return returncode or 1
+
+
 def sequence_suffix(path):
     name = os.fspath(path).lower()
     for suffix in (".fastq.gz", ".fq.gz", ".fastq", ".fq"):
@@ -211,7 +220,7 @@ def main():
     except (subprocess.CalledProcessError, RuntimeError, ValueError) as error:
         print(f"ERROR: MATAM filtering failed: {error}", file=sys.stderr)
         if isinstance(error, subprocess.CalledProcessError):
-            sys.exit(error.returncode or 1)
+            sys.exit(exit_status(error.returncode))
         sys.exit(1)
 
     if forward_output:

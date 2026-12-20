@@ -23,6 +23,15 @@ from itertools import zip_longest
 from Bio import SeqIO
 
 
+def exit_status(returncode):
+    """The status to exit with for MATAM's return code: killed by signal N
+    (subprocess gives -N) is 128 + N, as the shell reports it (137: SIGKILL,
+    e.g. out of memory), so Nextflow retries the task with more memory."""
+    if returncode < 0:
+        return 128 - returncode
+    return returncode or 1
+
+
 def sequence_format(path):
     name = path.lower()
     if name.endswith((".fastq", ".fq", ".fastq.gz", ".fq.gz")):
@@ -190,7 +199,7 @@ def main():
             f"ERROR: MATAM assembly failed at pct={pct_tag} "
             f"with exit status {error.returncode}",
             file=sys.stderr)
-        sys.exit(error.returncode or 1)
+        sys.exit(exit_status(error.returncode))
 
     if os.path.isfile(assemblies):
         scaffolds = 0
