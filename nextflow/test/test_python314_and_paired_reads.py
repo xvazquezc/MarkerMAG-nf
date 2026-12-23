@@ -1265,6 +1265,100 @@ class GcBiasRrnaWindowsTests(unittest.TestCase):
         self.assertGreater(max(coverage_all.values()), 10.0)
 
 
+class Round2VisualizationTests(unittest.TestCase):
+    """link drew a read folder (~6 files) for every round-2 candidate and then
+    copied the final linkages' ones to <p>_linkage_visualization_rd2; on the
+    all_sel data that went past scratch's inode quota. Now only the final
+    linkages' candidates are drawn: the published folders are unchanged."""
+
+    CONN = "___Mini___"
+
+    def setUp(self):
+        self.link = importlib.import_module("MarkerMAG.link_16s")
+        # mini-assemblies and the MAG each is assigned to (and its contig)
+        self.mini_to_ctg = {"n1": "bin_1___C___c1_l", "n2": "bin_1___C___c2_r",
+                            "n3": "bin_17___C___c9_l", "n4": "bin_2___C___c5_r"}
+        self.mini_to_mag = {m: c.split("___C___")[0] for m, c in self.mini_to_ctg.items()}
+        # mini-to-contig candidates with >= 3 reads: n1 also to a contig it
+        # is not assigned to (never drawn)
+        self.min3 = {f"n1{self.CONN}bin_1___C___c1_l", f"n1{self.CONN}bin_1___C___c3_r",
+                     f"n2{self.CONN}bin_1___C___c2_r", f"n3{self.CONN}bin_17___C___c9_l",
+                     f"n4{self.CONN}bin_2___C___c5_r"}
+        # mini-to-16S links past the read checks
+        self.passed = {f"n1{self.CONN}s1", f"n1{self.CONN}s2",   # n1: two 16S, both final to bin_1
+                       f"n2{self.CONN}s3",                       # s3 is not final
+                       f"n3{self.CONN}s4",                       # bin_17: a name bin_1 prefixes
+                       f"n4{self.CONN}s1"}                       # s1 is final to bin_1, n4 is bin_2's
+        self.final = {"s1": "bin_1", "s2": "bin_1", "s4": "bin_17"}
+
+    def draw(self, wd, keys_16s=None, minis=None):
+        """Draw as link's two loops do (all candidates when no selection)."""
+        to_16s, to_ctg = Path(wd, "vis_folder_mini_to_16S"), Path(wd, "vis_folder_mini_to_ctg")
+        to_16s.mkdir(parents=True)
+        to_ctg.mkdir()
+        for key in sorted(self.min3):
+            mini, ctg = key.split(self.CONN)
+            if minis is not None and mini not in minis:
+                continue
+            if self.mini_to_ctg.get(mini) == ctg:
+                folder = to_ctg / key.replace(self.CONN, "___").replace("___C___", "___")
+                folder.mkdir()
+                (folder / (folder.name + "_cbd.fa")).write_text(f">{key}\n")
+        for key in sorted(self.passed):
+            if keys_16s is not None and key not in keys_16s:
+                continue
+            mini = key.split(self.CONN)[0]
+            if self.mini_to_mag.get(mini) is not None:
+                folder = to_16s / key.replace(self.CONN, "___")
+                folder.mkdir()
+                (folder / (folder.name + "_R1.fa")).write_text(f">{key}\n")
+        return str(to_16s), str(to_ctg)
+
+    def tree(self, root):
+        return sorted((str(p.relative_to(root)), p.read_text() if p.is_file() else None)
+                      for p in Path(root).rglob("*"))
+
+    def test_selection_is_the_final_linkages_candidates(self):
+        keys, minis = self.link.rd2_vis_selection(self.final, self.mini_to_mag, self.passed, self.CONN)
+        self.assertEqual(keys, {f"n1{self.CONN}s1", f"n1{self.CONN}s2", f"n3{self.CONN}s4"})
+        self.assertEqual(minis, {"n1", "n3"})
+
+    def test_published_folders_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp, "old")
+            self.link.organize_rd2_vis(str(old / "vis_rd2"), *self.draw(old), self.final, self.mini_to_mag)
+            keys, minis = self.link.rd2_vis_selection(self.final, self.mini_to_mag, self.passed, self.CONN)
+            new = Path(tmp, "new")
+            drawn_16s, drawn_ctg = self.draw(new, keys, minis)
+            self.link.organize_rd2_vis(str(new / "vis_rd2"), drawn_16s, drawn_ctg, self.final, self.mini_to_mag)
+            self.assertEqual(self.tree(new / "vis_rd2"), self.tree(old / "vis_rd2"))
+            self.assertIn(("s1___bin_1/n1___bin_1___c1_l/n1___bin_1___c1_l_cbd.fa",
+                           f">n1{self.CONN}bin_1___C___c1_l\n"), self.tree(new / "vis_rd2"))
+            self.assertIn(("s4___bin_17/n3___bin_17___c9_l", None), self.tree(new / "vis_rd2"))
+            # 3 of the 5 mini-to-16S and 2 of the 4 mini-to-contig candidates
+            self.assertEqual(len(os.listdir(drawn_16s)), 3)
+            self.assertEqual(len(os.listdir(drawn_ctg)), 2)
+            self.assertEqual(len(os.listdir(Path(old, "vis_folder_mini_to_16S"))), 5)
+            self.assertEqual(len(os.listdir(Path(old, "vis_folder_mini_to_ctg"))), 4)
+
+    def test_final_linkages_read_from_the_filtered_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp, "stats_GapFilling_gnm_filtered.txt")
+            table.write_text("MarkerGene,GenomicSeq,Number\n"
+                             "MarkerGene__s1,GenomicSeq__bin_1,12\nMarkerGene__s4,GenomicSeq__bin_17,9\n")
+            self.assertEqual(self.link.read_rd2_final_linkages(str(table)), {"s1": "bin_1", "s4": "bin_17"})
+
+    def test_link_draws_the_selection_and_removes_the_drawing_folders(self):
+        source = (REPOSITORY / "MarkerMAG" / "link_16s.py").read_text()
+        self.assertIn("if vis_all is False and mini_id not in rd2_vis_minis:", source)
+        self.assertIn("if vis_all is False and marker_to_mini not in rd2_vis_keys_mini_to_16s:", source)
+        self.assertIn("if keep_tmp is False and vis_all is False:\n"
+                      "                shutil.rmtree(mafft_seq_folder_mini_to_ctg, ignore_errors=True)\n"
+                      "                shutil.rmtree(mafft_seq_folder_mini_to_16s, ignore_errors=True)", source)
+        organize = source[source.index("def organize_rd2_vis"):source.index("def linkage_vis_worker")]
+        self.assertNotIn("cp -r", organize)
+
+
 class LinkCandidatesTests(unittest.TestCase):
     """markermag_link_candidates.py: what became of every candidate linkage."""
 

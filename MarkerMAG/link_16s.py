@@ -1939,6 +1939,67 @@ def filter_linkages_iteratively_mini_assembly_to_ctg(file_in_sorted, min_linkage
     return mini_assembly_to_ctg_dict, mini_assembly_to_mag_dict, mag_ctg_set_with_linked_mini_assembly
 
 
+def read_rd2_final_linkages(stats_gnm_filtered):
+    """{16S: MAG} of round 2's final linkages (stats_GapFilling_gnm_filtered.txt)."""
+    final_16s_to_mag = {}
+    with open(stats_gnm_filtered) as handle:
+        for each_rd2_link in handle:
+            if ',Number\n' not in each_rd2_link:
+                each_rd2_link_split = each_rd2_link.strip().split(',')
+                final_16s_to_mag[each_rd2_link_split[0][12:]] = each_rd2_link_split[1][12:]
+    return final_16s_to_mag
+
+
+def mag_to_mini_assemblies(mini_assembly_to_mag_dict):
+    """{MAG: {mini-assemblies assigned to it}}."""
+    mag_to_mini_assembly_dict = {}
+    for each_mini_assembly, assigned_mag in mini_assembly_to_mag_dict.items():
+        mag_to_mini_assembly_dict.setdefault(assigned_mag, set()).add(each_mini_assembly)
+    return mag_to_mini_assembly_dict
+
+
+def rd2_vis_selection(final_16s_to_mag, mini_assembly_to_mag_dict, mini_to_16s_passed_qc, connector):
+    """The round-2 candidates whose read folders end up in the final
+    visualization folders (organize_rd2_vis): the mini-to-16S links
+    (<mini><connector><16S>) of each final 16S with the mini-assemblies of its
+    MAG, and those mini-assemblies (their mini-to-contig folders). Drawing only
+    these keeps the work folder to a few files per linkage instead of ~6 per
+    candidate (hundreds of thousands on a large dataset)."""
+    mag_to_mini_assembly_dict = mag_to_mini_assemblies(mini_assembly_to_mag_dict)
+    keys_mini_to_16s, minis = set(), set()
+    for id_16s, linked_mag in final_16s_to_mag.items():
+        for each_mini in mag_to_mini_assembly_dict.get(linked_mag, set()):
+            key = '%s%s%s' % (each_mini, connector, id_16s)
+            if key in mini_to_16s_passed_qc:
+                keys_mini_to_16s.add(key)
+                minis.add(each_mini)
+    return keys_mini_to_16s, minis
+
+
+def organize_rd2_vis(link_vis_folder_rd2, folder_mini_to_16s, folder_mini_to_ctg, final_16s_to_mag,
+                     mini_assembly_to_mag_dict):
+    """<link_vis_folder_rd2>/<16S>___<MAG>/: for each final linkage, the
+    mini-to-16S folders of the MAG's mini-assemblies and their mini-to-contig
+    folders."""
+    if os.path.isdir(link_vis_folder_rd2) is True:
+        shutil.rmtree(link_vis_folder_rd2)
+    os.mkdir(link_vis_folder_rd2)
+    mag_to_mini_assembly_dict = mag_to_mini_assemblies(mini_assembly_to_mag_dict)
+    for each_linked_16s, linked_mag in final_16s_to_mag.items():
+        matam_to_mag_folder = '%s/%s___%s' % (link_vis_folder_rd2, each_linked_16s, linked_mag)
+        os.mkdir(matam_to_mag_folder)
+        for each_linked_mini in mag_to_mini_assembly_dict.get(linked_mag, set()):
+            vis_mini_to_16s_folder_name = '%s/%s___%s' % (folder_mini_to_16s, each_linked_mini, each_linked_16s)
+            if os.path.isdir(vis_mini_to_16s_folder_name) is True:
+                shutil.copytree(vis_mini_to_16s_folder_name,
+                                os.path.join(matam_to_mag_folder, os.path.basename(vis_mini_to_16s_folder_name)))
+                vis_mini_to_ctg_folder_re = '%s/%s___%s___*' % (folder_mini_to_ctg, each_linked_mini, linked_mag)
+                for each_vis_mini_to_ctg_folder in glob.glob(vis_mini_to_ctg_folder_re):
+                    if os.path.isdir(each_vis_mini_to_ctg_folder) is True:
+                        shutil.copytree(each_vis_mini_to_ctg_folder,
+                                        os.path.join(matam_to_mag_folder, os.path.basename(each_vis_mini_to_ctg_folder)))
+
+
 def linkage_vis_worker(arguments_list):
 
     reads_file_base = arguments_list[0]
@@ -4210,6 +4271,14 @@ def link_16s(args, config_dict):
                 os.system('rm -r %s' % mafft_seq_folder_mini_to_16s)
             os.mkdir(mafft_seq_folder_mini_to_16s)
 
+            # Only the candidates behind the final linkages get read folders
+            # (all of them with -vis_all): the others were never published or
+            # read, and made ~6 files each (hundreds of thousands).
+            rd2_final_16s_to_mag = read_rd2_final_linkages(stats_GapFilling_file_filtered)
+            rd2_vis_keys_mini_to_16s, rd2_vis_minis = rd2_vis_selection(
+                rd2_final_16s_to_mag, mini_assembly_to_mag_dict, mini_assembly_to_16s_passed_qc,
+                mini_assembly_to_16s_ctg_connector)
+
             #################### prepare seqs for vis with multi-processing (mini_to_ctg) ####################
 
             argument_lol_for_linkage_vis_worker_mini_to_ctg = []
@@ -4218,6 +4287,8 @@ def link_16s(args, config_dict):
                 reads_file_base     = reads_file_base_tmp.replace(gnm_to_ctg_connector, '___')
                 mini_id             = mini_to_ctg.split(mini_assembly_to_16s_ctg_connector)[0]
                 ctg_id              = mini_to_ctg.split(mini_assembly_to_16s_ctg_connector)[1]
+                if vis_all is False and mini_id not in rd2_vis_minis:
+                    continue
                 mini_linked_ctg = mini_assembly_to_ctg_dict.get(mini_id, None)
 
                 if mini_linked_ctg == ctg_id:
@@ -4262,6 +4333,8 @@ def link_16s(args, config_dict):
 
             argument_lol_for_linkage_vis_worker = []
             for marker_to_mini in mini_assembly_to_16s_passed_qc:
+                if vis_all is False and marker_to_mini not in rd2_vis_keys_mini_to_16s:
+                    continue
                 reads_file_base_tmp = marker_to_mini.replace(mini_assembly_to_16s_ctg_connector, '___')
                 reads_file_base = reads_file_base_tmp.replace(gnm_to_ctg_connector, '___')
                 linking_reads = mini_to_16s_LinkingRecord_dict[marker_to_mini].linking_reads_base
@@ -4325,44 +4398,13 @@ def link_16s(args, config_dict):
 
             ##################################################### organize vis plot ####################################################
 
-            if os.path.isdir(link_vis_folder_rd2) is True:
-                os.system('rm -r %s' % link_vis_folder_rd2)
-            os.mkdir(link_vis_folder_rd2)
+            organize_rd2_vis(link_vis_folder_rd2, mafft_seq_folder_mini_to_16s, mafft_seq_folder_mini_to_ctg,
+                             rd2_final_16s_to_mag, mini_assembly_to_mag_dict)
 
-            mag_to_mini_assembly_dict = {}
-            for each_mini_assembly in mini_assembly_to_mag_dict:
-                assigned_mag = mini_assembly_to_mag_dict[each_mini_assembly]
-                if assigned_mag not in mag_to_mini_assembly_dict:
-                    mag_to_mini_assembly_dict[assigned_mag] = {each_mini_assembly}
-                else:
-                    mag_to_mini_assembly_dict[assigned_mag].add(each_mini_assembly)
-
-            # read in final linkages
-            matam_16s_to_mag_rd2 = {}
-            with open(stats_GapFilling_file_filtered) as sGff:
-                for each_rd2_link in sGff:
-                    if ',Number\n' not in each_rd2_link:
-                        each_rd2_link_split = each_rd2_link.strip().split(',')
-                        id_16s = each_rd2_link_split[0][12:]
-                        id_mag = each_rd2_link_split[1][12:]
-                        matam_16s_to_mag_rd2[id_16s] = id_mag
-
-            for each_linked_16s in matam_16s_to_mag_rd2:
-                linked_mag = matam_16s_to_mag_rd2[each_linked_16s]
-                linked_mini_set = mag_to_mini_assembly_dict[linked_mag]
-                matam_to_mag_folder = '%s/%s___%s' % (link_vis_folder_rd2, each_linked_16s, linked_mag)
-                os.mkdir(matam_to_mag_folder)
-
-                for each_linked_mini in linked_mini_set:
-                    vis_mini_to_16s_folder_name = '%s/%s___%s' % (mafft_seq_folder_mini_to_16s, each_linked_mini, each_linked_16s)
-                    if os.path.isdir(vis_mini_to_16s_folder_name) is True:
-                        os.system('cp -r %s %s/' % (vis_mini_to_16s_folder_name, matam_to_mag_folder))
-
-                        vis_mini_to_ctg_folder_re = '%s/%s___%s___*' % (mafft_seq_folder_mini_to_ctg, each_linked_mini, linked_mag)
-                        vis_mini_to_ctg_folder_list = glob.glob(vis_mini_to_ctg_folder_re)
-                        for each_vis_mini_to_ctg_folder in vis_mini_to_ctg_folder_list:
-                            if os.path.isdir(each_vis_mini_to_ctg_folder) is True:
-                                os.system('cp -r %s %s/' % (each_vis_mini_to_ctg_folder, matam_to_mag_folder))
+            # The final linkages' folders are in link_vis_folder_rd2 now.
+            if keep_tmp is False and vis_all is False:
+                shutil.rmtree(mafft_seq_folder_mini_to_ctg, ignore_errors=True)
+                shutil.rmtree(mafft_seq_folder_mini_to_16s, ignore_errors=True)
 
 
     ####################################################################################################################
