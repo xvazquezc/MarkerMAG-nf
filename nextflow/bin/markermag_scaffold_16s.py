@@ -33,6 +33,12 @@ A join with Ns whose two ends are still alike (blastn, at least
 SIMILAR_MIN_PID % over SIMILAR_MIN_LEN bp, reaching both ends) joins a contig
 end holding a different copy of the gene: warning contig_end_16S_differs.
 
+A join with Ns where the pairs put the two ends overlapping by at least
+EXPECTED_OVERLAP bp (gap estimate <= -EXPECTED_OVERLAP) though no overlap
+was found, by sequence or by reads: the sequences contradict the pairs
+(different sequence where they should agree, or the wrong end): warning
+expected_overlap_not_found.
+
 A contig end from which link removed a 16S (barrnap call within 100 bp of the
 end) is joined with that 16S put back when it overlaps the sequence joined
 there (the same 16S); otherwise without it, with the warning
@@ -68,6 +74,8 @@ CTG_END_16S = 100    # link removes a 16S called this close to a contig end
 SIMILAR_MIN_LEN = 100   # ends this similar (blastn) but not overlapping: a
 SIMILAR_MIN_PID = 75    # different copy of the same gene on the contig end
 SIMILAR_END = 50
+EXPECTED_OVERLAP = 50   # pairs putting the ends overlapping by this much, no
+                        # overlap found: expected_overlap_not_found
 
 
 def revcomp(seq):
@@ -330,7 +338,9 @@ def join(left, right, reads, insert, workdir, bowtie2, threads, max_overlap=MAX_
     """(sequence, description, confirmed, warnings) of left's end joined to
     right's start; confirmed: by an overlap, reads across it or MIN_GAP_PAIRS
     pairs. Ends that are similar but do not overlap (a different copy of the
-    gene on one of them) give contig_end_16S_differs."""
+    gene on one of them) give contig_end_16S_differs; pairs putting the ends
+    overlapping by EXPECTED_OVERLAP bp or more, though they do not overlap,
+    expected_overlap_not_found."""
     found = best_overlap(left, right, max_overlap)
     if found:
         k, identity = found
@@ -362,6 +372,8 @@ def join(left, right, reads, insert, workdir, bowtie2, threads, max_overlap=MAX_
     if reads_desc:
         desc += '; ' + ', '.join(reads_desc)
     warnings = []
+    if gap is not None and gap <= -EXPECTED_OVERLAP:
+        warnings.append('expected_overlap_not_found')
     similar = similar_ends(left, right, workdir, blastn)
     if similar:
         warnings.append('contig_end_16S_differs')

@@ -60,6 +60,11 @@ Warnings:
                            scaffold)
   join_not_confirmed       a join with no overlap, no reads across it and too
                            few read pairs to size the gap (100 N)
+  expected_overlap_not_found
+                           the read pairs put the 16S and contig ends
+                           overlapping by 50 bp or more, but they do not
+                           overlap (nor do the reads close the join): the
+                           sequences contradict the pairs
   divergent_from_MAG_16S   the linked MAG has a 16S of its own (barrnap, at
                            least --own_16s_min_len bp) on a contig of at least
                            --own_16s_min_ctg_len bp, and the linked 16S is less

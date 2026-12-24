@@ -388,6 +388,12 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
       or link removed a 16S there that is not the linked one).
     + `join_not_confirmed`: no overlap, reads across the join or pairs to
       size the gap: the 16S is joined with 100 N.
+    + `expected_overlap_not_found`: the read pairs with a mate on each side
+      put the two ends overlapping by 50 bp or more (from the insert size
+      and each mate's distance to its end), but the sequences do not
+      overlap there and the reads do not close the join: they disagree
+      where they should be the same DNA (a different sequence on the contig
+      end, or the wrong end). Joined with 10 N.
     and the linkage's placement and whether it is trusted (below).
   + `<sample>_16S_status.tsv` and `<sample>_linkage_warnings.tsv` also give
     each linkage's `Placement` and `Trusted`.

@@ -1702,16 +1702,38 @@ class ScaffoldTests(unittest.TestCase):
         left, right = genome[:1500], genome[2300:]       # 800 bp gap
         self.tablet("rd1", "j", reads=self.pairs(genome, 300, 2400, insert=1000))
         files = ([str(self.directory / "rd1/j/j_R1.fa")], [str(self.directory / "rd1/j/j_R2.fa")])
-        seq, desc, confirmed, _ = self.S.join(left, right, files, 1000, str(self.directory / "w"), "bowtie2", 1)
+        seq, desc, confirmed, warnings = self.S.join(left, right, files, 1000, str(self.directory / "w"),
+                                                     "bowtie2", 1)
         self.assertTrue(seq.startswith(left) and seq.endswith(right))
         self.assertLessEqual(abs(len(seq) - len(genome)), 20)
         self.assertIn("gap estimate", desc)
         self.assertTrue(confirmed)
+        self.assertEqual(warnings, [])
         # no reads at all: 100 N, not confirmed
         self.tablet("rd1", "none")
         none = ([str(self.directory / "rd1/none/none_R1.fa")], [str(self.directory / "rd1/none/none_R2.fa")])
         seq, desc, confirmed, _ = self.S.join(left, right, none, 1000, str(self.directory / "w2"), "bowtie2", 1)
         self.assertEqual((seq, confirmed), (left + "N" * 100 + right, False))
+
+    @unittest.skipUnless(BOWTIE2 and BLASTN, "bowtie2 or blastn not installed")
+    def test_pairs_put_the_ends_overlapping_but_they_do_not(self):
+        # right should start where left ends (genome[2000:]), but begins with
+        # junk: the pairs across put the ends overlapping by the junk's
+        # length, and the sequences do not overlap.
+        genome = self.seq(4000)
+        left = genome[:2000]
+        for junk, expected in ((200, ["expected_overlap_not_found"]), (30, [])):
+            with self.subTest(junk=junk):
+                right = self.seq(junk) + genome[2000:]
+                name = "j%d" % junk
+                self.tablet("rd1", name, reads=self.pairs(genome, 1500, 2300))
+                files = ([str(self.directory / f"rd1/{name}/{name}_R1.fa")],
+                         [str(self.directory / f"rd1/{name}/{name}_R2.fa")])
+                seq, desc, confirmed, warnings = self.S.join(left, right, files, 300,
+                                                             str(self.directory / ("w" + name)), "bowtie2", 1)
+                self.assertIn("10 N (gap estimate -%d from" % junk, desc)
+                self.assertTrue(confirmed)                  # the pairs do size it
+                self.assertEqual(warnings, expected)
 
     @unittest.skipUnless(BOWTIE2 and BLASTN, "bowtie2 or blastn not installed")
     def test_contig_end_with_a_different_16s(self):
