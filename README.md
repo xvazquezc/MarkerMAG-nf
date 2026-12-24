@@ -344,6 +344,11 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
   clustering (`<sample>_assembled_16S_combined.fasta`).
 + `uclust_16s/`: clustered 16S FASTA, VSEARCH `.uc` table, and membership table.
 + `polish_16s/`: Barrnap-polished 16S FASTA, with Barrnap's `.gff` and log.
+  Barrnap runs everywhere (16S polishing, the MAGs' rRNA genes in link and
+  copy number) with both the bacterial and the archaeal models: each finds
+  the other domain's genes too, but often only part of one or in pieces, so
+  of overlapping calls of the same rRNA the longest is kept (the bacterial
+  one on a tie); `kingdom=bac`/`kingdom=arc` in the `.gff` says which.
 + `16S/`: the reconstructed 16S, linked or not: all of them
   (`<sample>_16S.fasta`), those of at least `--min_16s_len` bp, which link
   uses (`<sample>_16S_min<N>bp.fasta`), and a table of their lengths and
@@ -394,6 +399,13 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
       overlap there and the reads do not close the join: they disagree
       where they should be the same DNA (a different sequence on the contig
       end, or the wrong end). Joined with 10 N.
+    + `internal_link_without_16S`: round 1, nothing to join: link's reads
+      reach none of the contigs' ends (`Linked_to_ctg_end` False in link's
+      `linkages_QC.txt`; link accepts >= 750 bp of the contig matched
+      instead), but barrnap finds no 16S of
+      at least `--own_16s_min_len` bp on those contigs, so there is no 16S
+      there to compare the linked one with (reads inside a contig normally
+      fall on the contig's own copy of the 16S).
     and the linkage's placement and whether it is trusted (below).
   + `<sample>_16S_status.tsv` and `<sample>_linkage_warnings.tsv` also give
     each linkage's `Placement` and `Trusted`.

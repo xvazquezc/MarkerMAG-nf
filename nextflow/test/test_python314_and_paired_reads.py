@@ -3,6 +3,7 @@ import io
 import importlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1069,15 +1070,17 @@ class ReadFormatTests(unittest.TestCase):
 FAKE_BARRNAP ="""#!/usr/bin/env python3
 # Like barrnap/nhmmer: the alphabet is guessed from the first sequence, and a
 # sequence without all four bases can't be told from protein. Every other
-# sequence is reported as a full-length 16S. Each call is logged.
+# sequence is reported as a full-length 16S; with FAKE_BARRNAP_SPLIT=<kingdom>,
+# that model finds it in two pieces instead. Each call is logged (input, kingdom).
 import os, sys
 args = sys.argv[1:]
 ffn = None
 if "-o" in args:
     ffn = args[args.index("-o") + 1]
+kingdom = args[args.index("--kingdom") + 1] if "--kingdom" in args else "bac"
 fasta = args[-1]
 with open(os.environ["FAKE_BARRNAP_CALLS"], "a") as calls:
-    calls.write(fasta + "\\n")
+    calls.write(fasta + " " + kingdom + "\\n")
 if os.environ.get("FAKE_BARRNAP_FAIL"):
     sys.stderr.write("[barrnap] ERROR: " + os.environ["FAKE_BARRNAP_FAIL"] + "\\n")
     sys.exit(2)
@@ -1097,10 +1100,14 @@ print("##gff-version 3")
 out = open(ffn, "w") if ffn else None
 for name, seq in records:
     if set("ACGT") <= set(seq.upper()):
-        print("\\t".join([name, "barrnap:0.9", "rRNA", "1", str(len(seq)), "0", "+", ".",
-                          "Name=16S_rRNA;product=16S ribosomal RNA"]))
-        if out:
-            out.write(">16S_rRNA::%s:0-%d(+)\\n%s\\n" % (name, len(seq), seq))
+        pieces = [(1, len(seq))]
+        if os.environ.get("FAKE_BARRNAP_SPLIT") == kingdom:
+            pieces = [(1, len(seq) // 2 - 10), (len(seq) // 2 + 10, len(seq))]
+        for start, end in pieces:
+            print("\\t".join([name, "barrnap:0.9", "rRNA", str(start), str(end), "0", "+", ".",
+                              "Name=16S_rRNA;product=16S ribosomal RNA"]))
+            if out:
+                out.write(">16S_rRNA::%s:%d-%d(+)\\n%s\\n" % (name, start - 1, end, seq[start - 1:end]))
 """
 
 TELOMERE = "CCCTAA" * 50
@@ -1145,14 +1152,15 @@ class BarrnapTests(unittest.TestCase):
         self.utils.run_barrnap(str(fasta), str(gff), str(self.directory / "out.log"))
         names = [l.split("\t")[0] for l in gff.read_text().splitlines() if not l.startswith("#")]
         self.assertEqual(sorted(names), ["Bulk_5_12", "Bulk_5_239"])
-        self.assertEqual(len(self.calls_made()), 2)  # failed, then the reordered copy
+        # each model: failed, then the reordered copy
+        self.assertEqual([c.split()[1] for c in self.calls_made()], ["bac", "bac", "arc", "arc"])
         self.assertEqual(sorted(p.name for p in self.directory.iterdir()),
                          ["bin", "calls.txt", "in.fasta", "out.gff", "out.log"])  # no leftovers
 
     def test_input_barrnap_reads_is_not_rewritten_when_it_works(self):
         fasta = self.write("in.fasta", [("a", "ACGT" * 100), ("b", TELOMERE)])
         self.utils.run_barrnap(str(fasta), str(self.directory / "o.gff"), str(self.directory / "o.log"))
-        self.assertEqual(self.calls_made(), [str(fasta)])
+        self.assertEqual(self.calls_made(), [f"{fasta} bac", f"{fasta} arc"])
 
     def test_other_barrnap_failures_are_errors(self):
         fasta = self.write("in.fasta", [("a", "ACGT" * 100)])
@@ -1168,6 +1176,72 @@ class BarrnapTests(unittest.TestCase):
         fasta = self.write("in.fasta", [("t", TELOMERE)])
         with self.assertRaisesRegex(RuntimeError, "Unable to guess alphabet"):
             self.utils.run_barrnap(str(fasta), str(self.directory / "o.gff"), str(self.directory / "o.log"))
+
+    def test_both_models_and_the_whole_gene_is_kept_over_its_pieces(self):
+        seq = "ACGT" * 375  # 1500 bp
+        fasta = self.write("in.fasta", [("b", seq), ("a", "TGCA" * 300)])
+        gff, ffn = self.directory / "o.gff", self.directory / "o.ffn"
+        for split, kingdom in (("bac", "arc"), ("arc", "bac")):
+            with self.subTest(split=split), mock.patch.dict(os.environ, {"FAKE_BARRNAP_SPLIT": split}):
+                self.utils.run_barrnap(str(fasta), str(gff), str(self.directory / "o.log"), ffn_out=str(ffn))
+                lines = [l.split("\t") for l in gff.read_text().splitlines() if not l.startswith("#")]
+                # one call per sequence, the whole gene, in the input's order
+                self.assertEqual([(l[0], l[3], l[4], l[8].split(";")[-1]) for l in lines],
+                                 [("b", "1", "1500", "kingdom=" + kingdom),
+                                  ("a", "1", "1200", "kingdom=" + kingdom)])
+                self.assertEqual([(r.id, str(r.seq)) for r in SeqIO.parse(str(ffn), "fasta")],
+                                 [("16S_rRNA::b:0-1500(+)", seq), ("16S_rRNA::a:0-1200(+)", "TGCA" * 300)])
+                log = (self.directory / "o.log").read_text()
+                self.assertIn("## barrnap --kingdom bac", log)
+                self.assertIn("## barrnap --kingdom arc", log)
+        # no per-model files left
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir() if p.name.startswith("o.")),
+                         ["o.ffn", "o.gff", "o.log"])
+
+    def test_on_a_tie_the_bacterial_call(self):
+        fasta = self.write("in.fasta", [("a", "ACGT" * 300)])
+        gff = self.directory / "o.gff"
+        self.utils.run_barrnap(str(fasta), str(gff), str(self.directory / "o.log"))
+        lines = [l for l in gff.read_text().splitlines() if not l.startswith("#")]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith(";kingdom=bac"))
+
+    def test_longest_calls(self):
+        def call(seq, start, end, name="16S_rRNA", strand="+"):
+            return [seq, "barrnap:0.9", "rRNA", str(start), str(end), "0", strand, ".",
+                    "Name=%s;product=x" % name]
+        bac = [call("s", 1, 700), call("s", 800, 1500), call("s", 3000, 5900, "23S_rRNA"),
+               call("t", 100, 1600), call("u", 1, 900)]
+        arc = [call("s", 1, 1500), call("s", 3000, 5000, "23S_rRNA"),
+               call("t", 100, 1600, strand="-"), call("u", 2000, 3500)]
+        kept = sorted((k, c[0], c[3], c[4], c[8].split(";")[0]) for k, c in
+                      self.utils.longest_calls([("bac", bac), ("arc", arc)]))
+        self.assertEqual(kept, [
+            ("arc", "s", "1", "1500", "Name=16S_rRNA"),     # one call over two pieces
+            ("arc", "u", "2000", "3500", "Name=16S_rRNA"),  # apart: both kept
+            ("bac", "s", "3000", "5900", "Name=23S_rRNA"),  # each rRNA on its own
+            ("bac", "t", "100", "1600", "Name=16S_rRNA"),   # tie: bac
+            ("bac", "u", "1", "900", "Name=16S_rRNA"),
+        ])
+
+    @unittest.skipUnless(shutil.which("barrnap"), "barrnap not installed")
+    def test_real_barrnap_on_an_archaeal_16s(self):
+        # Archaeal 16S (SILVA AB364919, 1642 bp) that the bacterial model finds
+        # only about half of (849 bp); the archaeal model, 1638 bp.
+        self.env.stop()
+        try:
+            silva = Path(importlib.import_module("MarkerMAG").__file__).parent / "SILVA_16S_order.fasta"
+            record = next(r for r in SeqIO.parse(str(silva), "fasta") if r.id == "AB364919.1.1642")
+            fasta = self.write("arc.fasta", [(record.id, str(record.seq).upper().replace("U", "T"))])
+            gff = self.directory / "arc.gff"
+            self.utils.run_barrnap(str(fasta), str(gff), str(self.directory / "arc.log"))
+            calls = [l.split("\t") for l in gff.read_text().splitlines()
+                     if not l.startswith("#") and "Name=16S_rRNA" in l]
+            self.assertEqual(len(calls), 1)
+            self.assertGreater(int(calls[0][4]) - int(calls[0][3]) + 1, 1500)
+            self.assertTrue(calls[0][8].endswith("kingdom=arc"))
+        finally:
+            self.env.start()
 
     def test_polish_16s_keeps_the_16s_behind_a_telomeric_scaffold(self):
         fasta = self.write("Bulk_16S_clustered.fasta",
@@ -1558,6 +1632,60 @@ class LinkCandidatesTests(unittest.TestCase):
         status = {r["16S"]: r for r in self.table("S_16S_status.tsv")}
         self.assertEqual((status["a"]["Placement"], status["a"]["Trusted"]), ("m1:scaffolded", "m1:no"))
         self.assertEqual(status["b"]["Placement"], "-")
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", "command -v blastn"], capture_output=True).returncode == 0,
+                         "blastn not installed")
+    def test_internal_link_on_a_contig_without_16s(self):
+        # m1 carries a (99.9%) on c1; c0 has only a 5S. link's Tablet folder
+        # for a has no joined (cbd) file: nothing to join.
+        options = self.write_mags(self.mutate(self.seqs["a"], 1300), self.seqs["d"], m4_contig_len=20000)
+        qc = self.wd / "S_rd1_wd" / "S_linkages_QC.txt"
+        header = ("Marker\tContig\tLinkages\tLinked_to_16s_end(num pct)\tLinked_to_ctg_end(num pct)\t"
+                  "short_cigar_pct_16s\tshort_cigar_pct_ctg\tmatched_len_marker\tmatched_len_contig\n")
+        for contig, ctg_end, warned in (("c0", "False(0 0.0)", True),    # reads only inside, no 16S
+                                         ("c0", "True(20 40.0)", False),  # reads at the end (short contig)
+                                         ("c1", "False(0 0.0)", False)):  # inside the contig's own 16S
+            with self.subTest(contig=contig, ctg_end=ctg_end):
+                qc.write_text(header + f"a\tm1___C___{contig}\t50\tTrue(10 20.0)\t{ctg_end}\t"
+                                       "5.0\t5.0\t1200bp\t1300bp\n")
+                vis = self.wd / "S_linkage_visualization_rd1"
+                if vis.exists():
+                    shutil.rmtree(vis)
+                self.write_tablet("rd1", "a", "m1", f"a___m1___{contig}")
+                self.run_script("--wd", str(self.wd), *options)
+                rows = {r["16S"]: r for r in self.table("S_16S_scaffolds.tsv")}
+                self.assertEqual(rows["a"]["Placement"], "already_in_MAG")
+                expected = "multi_MAG(2)" + (",internal_link_without_16S" if warned else "")
+                self.assertEqual(rows["a"]["Warnings"], expected)
+                linkage = {r["16S"]: r for r in self.table("S_linkage_warnings.tsv")}
+                self.assertEqual(linkage["a"]["Warnings"], expected)
+
+    def test_qc_contig_ends(self):
+        qc = self.directory / "qc.txt"
+        qc.write_text("Marker\tContig\tLinkages\tLinked_to_16s_end(num pct)\tLinked_to_ctg_end(num pct)\n"
+                      "a\tm1___C___c0\t50\tTrue(1 2.0)\tFalse(0 0.0)\n"
+                      "a\tm1___C___c1\t50\tFalse(0 0.0)\tTrue(9 30.0)\n")
+        self.assertEqual(self.script.read_qc_contig_ends(str(qc)),
+                         {("a", "m1", "c0"): False, ("a", "m1", "c1"): True})
+        # the 3-column table (no end columns) gives nothing
+        self.assertEqual(self.script.read_qc_contig_ends(str(self.wd / "S_rd1_wd" / "S_linkages_QC.txt")), {})
+
+    def test_internal_without_16s_only_round_1_without_scaffold(self):
+        f = self.script.internal_without_16s
+        genes = [("c1", 1, 1500, "+")]
+        inside = {"scaffolds": [], "contigs": {"c0": None}}
+        self.assertTrue(f("Rd1", inside, genes, {"c0": False}))
+        self.assertTrue(f("Rd1", inside, [], {"c0": False}))                 # MAG without 16S
+        self.assertFalse(f("Rd1", inside, genes, {"c0": True}))              # reads at the end
+        self.assertFalse(f("Rd1", inside, genes, {"c0": None}))              # not in the QC table
+        self.assertFalse(f("Rd1", {"scaffolds": [], "contigs": {"c1": None}}, genes, {"c1": False}))
+        self.assertFalse(f("Rd1", {"scaffolds": [], "contigs": {"c0": None, "c1": None}}, genes,
+                           {"c0": False, "c1": False}))
+        self.assertFalse(f("Rd1", {"scaffolds": [], "contigs": {"c0": None, "c2": None}}, genes,
+                           {"c0": False, "c2": True}))
+        self.assertFalse(f("Rd2", inside, genes, {"c0": False}))
+        self.assertFalse(f("Rd1", {"scaffolds": [{}], "contigs": {"c0": None}}, genes, {"c0": False}))
+        self.assertFalse(f("Rd1", {"scaffolds": [], "contigs": {}}, genes, {}))
 
 
 BOWTIE2 = subprocess.run(["sh", "-c", "command -v bowtie2"], capture_output=True).returncode == 0

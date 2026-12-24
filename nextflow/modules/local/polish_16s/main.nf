@@ -1,5 +1,7 @@
 // POLISH_16S — runs Barrnap on assembled/clustered 16S sequences and removes
-// any sequences that Barrnap does not identify as 16S rRNA.
+// any sequences that Barrnap does not identify as 16S rRNA. Barrnap runs with
+// the bacterial and archaeal models; of overlapping calls the longest is kept
+// (MarkerMAG/barrnap_utils.py).
 
 process POLISH_16S {
     tag   "${meta.id}"

@@ -105,7 +105,7 @@ def barrnap_16s(args):
 
     # write out barrnap commands
     with open(barrnap_cmd_txt, 'w') as barrnap_cmd_txt_handle:
-        barrnap_cmd_txt_handle.write('\n'.join('barrnap --quiet -o %s %s > %s 2> %s' % (ffn, gnm, gff, log)
+        barrnap_cmd_txt_handle.write('\n'.join('barrnap --quiet --kingdom {bac,arc} -o %s %s > %s 2> %s  # longest of overlapping calls kept' % (ffn, gnm, gff, log)
                                                for gnm, gff, log, ffn in argument_list_for_barrnap))
 
     # run barrnap with multiprocessing; a failed barrnap stops the run
