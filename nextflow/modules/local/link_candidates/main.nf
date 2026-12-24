@@ -13,6 +13,12 @@
 //                           different 16S
 //   join_not_confirmed      a join without overlap, reads across it or read
 //                           pairs to size the gap
+//   expected_overlap_not_found  the read pairs put the ends overlapping by
+//                           >= 50 bp, but the sequences do not overlap
+//   internal_link_without_16S  round 1, no join: link's reads reach no contig
+//                           end (linkages_QC.txt), and the contig(s)
+//                           have no barrnap 16S of at least
+//                           --own_16s_min_len bp
 //
 // Each linked 16S is also joined to the contig(s) its linking reads reach
 // (link's Tablet folders, mapped again with bowtie2; gaps sized with the

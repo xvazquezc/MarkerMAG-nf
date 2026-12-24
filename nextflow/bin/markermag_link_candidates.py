@@ -72,6 +72,13 @@ Warnings:
                            the MAG's 16S; longest alignment, which must cover
                            half of the MAG's 16S). A MAG's 16S on a shorter
                            contig, which may be misbinned, gives only a note.
+  internal_link_without_16S
+                           round 1, no scaffold: link's reads reach none of
+                           the contigs' ends (linkages_QC.txt; link took
+                           >= 750 bp matched instead), but barrnap finds no 16S
+                           of at least --own_16s_min_len bp on those contigs,
+                           so there is no 16S there to check the linked one
+                           against
 
 Linkages are read as written by MarkerMAG (rd1: <prefix>_stats_combined.txt,
 the genome-level counts after the read checks, and <prefix>_linkages_QC.txt,
@@ -204,6 +211,34 @@ def best_alignments(blastn, query, subject, workdir):
     return best
 
 
+def read_qc_contig_ends(path):
+    """{(16S, MAG, contig): whether link's reads reach the contig end}, from
+    linkages_QC.txt's Linked_to_ctg_end column (True(n pct) / False(n pct))."""
+    ends = {}
+    if not path or not os.path.isfile(path):
+        return ends
+    with open(path) as handle:
+        next(handle, None)
+        for line in handle:
+            cols = line.rstrip('\n').split('\t')
+            if len(cols) < 5 or GNM_TO_CTG not in cols[1]:
+                continue
+            mag, contig = cols[1].split(GNM_TO_CTG, 1)
+            ends[(cols[0], mag, contig)] = cols[4].startswith('True')
+    return ends
+
+
+def internal_without_16s(rnd, result, mag_genes, contig_ends):
+    """A round-1 linkage with no scaffold whose contigs link's reads reach
+    only inside (contig_ends False for every one: link took >= 750 bp
+    matched instead of the end), none of them with a 16S in mag_genes.
+    contig_ends: {contig: reads reach its end} for this linkage."""
+    contigs = set(result['contigs'])
+    with_16s = {gene[0] for gene in mag_genes}
+    return bool(rnd == 'Rd1' and contigs and not result['scaffolds']
+                and all(contig_ends.get(c) is False for c in contigs) and not contigs & with_16s)
+
+
 def one_file(pattern, required=True):
     found = sorted(glob.glob(pattern))
     if not found:
@@ -291,6 +326,7 @@ def main(argv=None):
     linked = read_linkages(args.linkages)
     rd1 = read_link_counts(args.stats_combined)
     rd1_qc = read_qc_candidates(args.linkages_qc)
+    qc_ends = read_qc_contig_ends(args.linkages_qc)
     rd2 = read_link_counts(args.gapfilling)
 
     qc_16s = read_fasta(args.qc_16s)
@@ -346,8 +382,8 @@ def main(argv=None):
     # The linked MAGs' own 16S, and the linked 16S's identity to them.
     min_iden = 100 - args.max_16s_div
     own = {}  # (16S, MAG) -> dict
+    mag_genes = read_mag_16s(args.mag_gff, args.own_16s_min_len) if args.mag_gff else {}
     if args.mag_gff:
-        mag_genes = read_mag_16s(args.mag_gff, args.own_16s_min_len)
         with tempfile.TemporaryDirectory(dir='.') as workdir:
             own_fa = os.path.join(workdir, 'mag_16S.fasta')
             linked_fa = os.path.join(workdir, 'linked_16S.fasta')
@@ -432,6 +468,9 @@ def main(argv=None):
                 for i, sc in enumerate(result['scaffolds']):
                     sc.update(id=S.scaffold_id(sc['contigs'], marker), marker=marker, round=rnd)
                 warnings = sorted({w for sc in result['scaffolds'] for w in sc['warnings']})
+                ends = {c: qc_ends.get((marker, mag, c)) for c in result['contigs']}
+                if args.mag_gff and internal_without_16s(rnd, result, mag_genes.get(mag, []), ends):
+                    warnings.append('internal_link_without_16S')
                 note = result['note']
                 if placement in ('already_in_MAG', 'conflict_with_MAG_16S'):
                     note = "; ".join(x for x in (note, "MAG's own 16S %s (%.1f%% identical)" % (
