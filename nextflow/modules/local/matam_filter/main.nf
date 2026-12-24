@@ -4,8 +4,8 @@
 // read mapping from them instead of mapping again (params.matam_map_once).
 //
 // It maps every raw read, so it has its own label (process_matam_filter:
-// params.matam_filter_threads CPUs, 48 h) and its own memory, 96 / 120 /
-// 168 GB by attempt (SortMeRNA needs ~0.05 GB per million gzipped pairs).
+// params.matam_filter_threads CPUs, 48 h) and its own memory, 64 / 96 /
+// 172 GB by attempt (SortMeRNA needs ~0.05 GB per million gzipped pairs).
 
 process MATAM_FILTER {
     tag   "${meta.id}"
