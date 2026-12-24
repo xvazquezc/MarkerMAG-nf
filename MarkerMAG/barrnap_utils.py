@@ -9,10 +9,12 @@ is first run again with a DNA-like sequence first (IDs and sequences unchanged).
 barrnap is run with the bacterial and the archaeal models (--kingdom bac and
 arc). Each model can find the other domain's rRNA genes, but often only part
 of one, or a gene in separate pieces. Of the calls of one rRNA (same Name)
-on one sequence that overlap, directly or through other calls, the longest is
-kept (on a tie, the bacterial one); its model is added to the GFF attributes
-(kingdom=bac or kingdom=arc). The FASTA of the calls (-o) is barrnap's own,
-from the model of each kept call.
+on one sequence that overlap, directly or through other calls, those of the
+model that covers the most bases are kept (on a tie, the model with fewer
+calls, then the bacterial one); the model is added to the GFF attributes
+(kingdom=bac or kingdom=arc). The archaeal database's 5.8S model (a
+eukaryotic gene) is ignored: it hits inside archaeal 23S. The FASTA of the
+calls (-o) is barrnap's own, from the model of each kept call.
 """
 
 import os
@@ -24,6 +26,7 @@ from Bio import SeqIO
 
 ALPHABET_ERROR = 'Unable to guess alphabet'
 KINGDOMS = ('bac', 'arc')
+EUKARYOTIC = {'5_8S_rRNA'}
 
 
 def write_with_dna_like_first(file_in, file_out):
@@ -86,16 +89,32 @@ def call_name(cols):
     return cols[8]
 
 
+def covered(intervals):
+    """Bases covered by [(start, end)] (1-based, inclusive)."""
+    total, last = 0, 0
+    for start, end in sorted(intervals):
+        if end > last:
+            total += end - max(start, last + 1) + 1
+            last = end
+    return total
+
+
 def longest_calls(calls_by_kingdom):
     """[(kingdom, cols)]: of the calls of one rRNA on one sequence that
-    overlap, directly or through others, the longest (on a tie, the one of
-    the kingdom given first).
+    overlap, directly or through others, those of the model that covers the
+    most of them: a whole gene over the other model's pieces, and one model's
+    pieces over the other's call on part of them. On a tie, the model with
+    fewer calls, then the kingdom given first. Calls without a
+    prokaryotic counterpart (5_8S_rRNA, which barrnap's archaeal database
+    has) are left out.
 
     calls_by_kingdom: [(kingdom, [cols])], in order of preference.
     """
     groups = defaultdict(list)
     for rank, (kingdom, calls) in enumerate(calls_by_kingdom):
         for cols in calls:
+            if call_name(cols) in EUKARYOTIC:
+                continue
             groups[(cols[0], call_name(cols))].append((int(cols[3]), int(cols[4]), rank, kingdom, cols))
     kept = []
     for items in groups.values():
@@ -103,8 +122,12 @@ def longest_calls(calls_by_kingdom):
         cluster, cluster_end = [], 0
         for item in items + [None]:
             if cluster and (item is None or item[0] > cluster_end):
-                best = max(cluster, key=lambda c: (c[1] - c[0] + 1, -c[2]))
-                kept.append((best[3], best[4]))
+                by_model = defaultdict(list)
+                for c in cluster:
+                    by_model[(c[2], c[3])].append(c)
+                rank, kingdom = max(by_model, key=lambda m: (covered([(c[0], c[1]) for c in by_model[m]]),
+                                                             -len(by_model[m]), -m[0]))
+                kept.extend((kingdom, c[4]) for c in by_model[(rank, kingdom)])
                 cluster, cluster_end = [], 0
             if item is not None:
                 cluster.append(item)

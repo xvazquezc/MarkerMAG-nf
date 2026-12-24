@@ -1211,18 +1211,28 @@ class BarrnapTests(unittest.TestCase):
             return [seq, "barrnap:0.9", "rRNA", str(start), str(end), "0", strand, ".",
                     "Name=%s;product=x" % name]
         bac = [call("s", 1, 700), call("s", 800, 1500), call("s", 3000, 5900, "23S_rRNA"),
-               call("t", 100, 1600), call("u", 1, 900)]
+               call("t", 100, 1600), call("u", 1, 900),
+               call("v", 2, 664), call("v", 665, 1307),          # all_sel Heavy_subsample_25_342
+               call("w", 1, 1440), call("x", 1, 700), call("x", 701, 1400)]
         arc = [call("s", 1, 1500), call("s", 3000, 5000, "23S_rRNA"),
-               call("t", 100, 1600, strand="-"), call("u", 2000, 3500)]
+               call("t", 100, 1600, strand="-"), call("u", 2000, 3500),
+               call("v", 2, 666), call("w", 1, 700), call("w", 690, 1450),
+               call("x", 1, 1400), call("s", 5800, 5898, "5_8S_rRNA")]
         kept = sorted((k, c[0], c[3], c[4], c[8].split(";")[0]) for k, c in
                       self.utils.longest_calls([("bac", bac), ("arc", arc)]))
         self.assertEqual(kept, [
             ("arc", "s", "1", "1500", "Name=16S_rRNA"),     # one call over two pieces
             ("arc", "u", "2000", "3500", "Name=16S_rRNA"),  # apart: both kept
-            ("bac", "s", "3000", "5900", "Name=23S_rRNA"),  # each rRNA on its own
+            ("arc", "w", "1", "700", "Name=16S_rRNA"),      # two pieces covering more (1450 bp)
+            ("arc", "w", "690", "1450", "Name=16S_rRNA"),   #   than one call (1440 bp)
+            ("arc", "x", "1", "1400", "Name=16S_rRNA"),     # same cover: fewer calls
+            ("bac", "s", "3000", "5900", "Name=23S_rRNA"),  # each rRNA on its own; no 5.8S
             ("bac", "t", "100", "1600", "Name=16S_rRNA"),   # tie: bac
             ("bac", "u", "1", "900", "Name=16S_rRNA"),
+            ("bac", "v", "2", "664", "Name=16S_rRNA"),      # pieces covering 1306 bp, not
+            ("bac", "v", "665", "1307", "Name=16S_rRNA"),   #   the other model's 665 bp
         ])
+        self.assertEqual(self.utils.covered([(1, 700), (690, 1450), (2000, 2009)]), 1460)
 
     @unittest.skipUnless(shutil.which("barrnap"), "barrnap not installed")
     def test_real_barrnap_on_an_archaeal_16s(self):

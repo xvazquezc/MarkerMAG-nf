@@ -347,8 +347,11 @@ Per-sample outputs are written beneath `--outdir/<sample>/`:
   Barrnap runs everywhere (16S polishing, the MAGs' rRNA genes in link and
   copy number) with both the bacterial and the archaeal models: each finds
   the other domain's genes too, but often only part of one or in pieces, so
-  of overlapping calls of the same rRNA the longest is kept (the bacterial
-  one on a tie); `kingdom=bac`/`kingdom=arc` in the `.gff` says which.
+  of overlapping calls of the same rRNA those of the model covering the most
+  bases are kept (on a tie, fewer calls, then bacterial);
+  `kingdom=bac`/`kingdom=arc` in the `.gff` says which. The archaeal
+  database's 5.8S model (a eukaryotic gene, hitting inside archaeal 23S) is
+  ignored.
 + `16S/`: the reconstructed 16S, linked or not: all of them
   (`<sample>_16S.fasta`), those of at least `--min_16s_len` bp, which link
   uses (`<sample>_16S_min<N>bp.fasta`), and a table of their lengths and
